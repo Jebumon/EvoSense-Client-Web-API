@@ -259,6 +259,7 @@ export async function getTrackerDeviceEvents(
   db: D1Like,
   device: DeviceRecord,
   limit: number,
+  range?: { fromMs: number; toMs: number },
 ): Promise<DeviceJourneyEvent[]> {
   const { schema } = await getTrackerSchema(db);
   if (!schema) return [];
@@ -267,19 +268,23 @@ export async function getTrackerDeviceEvents(
   const numericId = await resolveTrackerId(db, q, device);
   if (!numericId) return [];
 
-  const safeLimit = Math.max(1, Math.min(Math.floor(limit) || 100, 500));
-  const rows = await safeAll<TelemetryRow>(
+  // A period may return more points (a day of 2-minute reports is ~720).
+  const safeLimit = Math.max(1, Math.min(Math.floor(limit) || 100, range ? 5000 : 500));
+  const rangeSql = range ? ' AND r.report_timestamp >= ? AND r.report_timestamp <= ?' : '';
+  const rangeArgs = range ? [toSqlUtc(range.fromMs), toSqlUtc(range.toMs)] : [];
+  const rows = await safeAll<TelemetryRow & { id: number | string }>(
     db,
-    `SELECT ${TELEMETRY_COLUMNS}
+    `SELECT r.id, ${TELEMETRY_COLUMNS}
      FROM ${q}.telemetry_reports r
-     WHERE r.device_id = ? AND r.gps_valid = 1
-     ORDER BY r.report_timestamp DESC
+     WHERE r.device_id = ? AND r.gps_valid = 1${rangeSql}
+     ORDER BY r.report_timestamp DESC, r.id DESC
      LIMIT ${safeLimit}`,
     Number(numericId),
+    ...rangeArgs,
   );
 
-  return rows.filter(hasCoords).map((row, index) => ({
-    id: `${device.id}-${toIso(row.report_timestamp) ?? index}`,
+  return rows.filter(hasCoords).map((row) => ({
+    id: `${device.id}-${row.id}`,
     deviceId: device.id,
     tenantId: device.tenantId,
     timestamp: toIso(row.report_timestamp) ?? '',

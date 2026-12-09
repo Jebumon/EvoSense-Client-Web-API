@@ -18,6 +18,8 @@ import type { DeviceTrip } from '../services/tripService';
 import type { D1Like } from '../types';
 import { computeTrips } from '../services/tripService';
 
+const MAX_TRIP_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
+
 export const getDevicesController = async (c: Context) => {
   const user = getUser(c);
   if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
@@ -65,13 +67,26 @@ export const getDeviceEventsController = async (c: Context) => {
   if (!id) return jsonResponse({ error: 'Device ID is required' }, 400);
   const limitParam = Number(c.req.query('limit') ?? '100');
   const limit = Number.isFinite(limitParam) ? limitParam : 100;
+  // Optional period: ?from=ISO&to=ISO returns GPS positions in that window (newest first).
+  const fromParam = c.req.query('from');
+  const toParam = c.req.query('to');
+  let range: { fromMs: number; toMs: number } | undefined;
+  if (fromParam || toParam) {
+    const toMs = toParam ? Date.parse(toParam) : Date.now();
+    const fromMs = fromParam ? Date.parse(fromParam) : toMs - 24 * 60 * 60 * 1000;
+    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) {
+      return jsonResponse({ error: 'Invalid from/to; use ISO dates with from before to' }, 400);
+    }
+    if (toMs - fromMs > MAX_TRIP_RANGE_MS) return jsonResponse({ error: 'Range too long; at most 31 days' }, 400);
+    range = { fromMs, toMs };
+  }
 
   if (isRelationalPersistenceEnabled() && c.env?.DB) {
     const dbDevice = await getDeviceFromDb(c.env.DB, id);
     if (!dbDevice) return jsonResponse({ error: 'Device not found' }, 404);
     const companies = await getCompaniesFromDb(c.env.DB);
     if (filterDevicesForList(user, undefined, companies, [dbDevice]).length === 0) return jsonResponse({ error: 'Forbidden for target device' }, 403);
-    return jsonResponse(await getDeviceJourneyFromDb(c.env.DB, dbDevice, limit));
+    return jsonResponse(await getDeviceJourneyFromDb(c.env.DB, dbDevice, limit, range));
   }
 
   const device = getDeviceById(id);
@@ -81,7 +96,6 @@ export const getDeviceEventsController = async (c: Context) => {
   return jsonResponse(filterDeviceEventsFor(device.id, limit));
 };
 
-const MAX_TRIP_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
 
 type RangeScope = { device: DeviceRecord; from: number; to: number; now: number };
 

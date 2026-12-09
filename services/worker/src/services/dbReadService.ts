@@ -57,9 +57,14 @@ export async function getEventsFromDb(db: D1Like): Promise<FleetEvent[]> {
 }
 
 /** Journey events: live GPS history from the ingestion backend when available, else stored app events. */
-export async function getDeviceJourneyFromDb(db: D1Like, device: DeviceRecord, limit: number): Promise<DeviceJourneyEvent[]> {
-  const live = await getTrackerDeviceEvents(db, device, limit);
-  if (live.length > 0) return live;
+export async function getDeviceJourneyFromDb(
+  db: D1Like,
+  device: DeviceRecord,
+  limit: number,
+  range?: { fromMs: number; toMs: number },
+): Promise<DeviceJourneyEvent[]> {
+  const live = await getTrackerDeviceEvents(db, device, limit, range);
+  if (live.length > 0 || range) return live;
   const stored = await getDeviceEventsFromDb(db, device.id);
   return stored.slice(0, limit);
 }
