@@ -11,6 +11,12 @@ import { isRelationalPersistenceEnabled } from '../services/stateService';
 import { recordAuditEvent } from '../services/auditService';
 import { persistStateIfEnabled } from '../services/persistenceService';
 import { validateIMEI } from '../utils/validators';
+import { getTrackerActivityRows, getTrackerTripReports } from '../services/trackerDeviceService';
+import { buildActivityEvents } from '../services/deviceEventService';
+import { readStoredTrips, syncDeviceTrips } from '../services/tripStoreService';
+import type { DeviceTrip } from '../services/tripService';
+import type { D1Like } from '../types';
+import { computeTrips } from '../services/tripService';
 
 export const getDevicesController = async (c: Context) => {
   const user = getUser(c);
@@ -73,6 +79,72 @@ export const getDeviceEventsController = async (c: Context) => {
   if (!filterDevicesFor(user).includes(device)) return jsonResponse({ error: 'Forbidden for target device' }, 403);
 
   return jsonResponse(filterDeviceEventsFor(device.id, limit));
+};
+
+const MAX_TRIP_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
+
+type RangeScope = { device: DeviceRecord; from: number; to: number; now: number };
+
+/** Shared checks for /trips and /activity: auth, permission, range (default last 24 h), device access. */
+async function resolveDeviceRange(c: Context): Promise<RangeScope | Response> {
+  const user = getUser(c);
+  if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
+  if (!hasPermission(user, 'devices.view')) return jsonResponse({ error: 'Forbidden: missing devices.view permission' }, 403);
+  const id = c.req.param('id');
+  if (!id) return jsonResponse({ error: 'Device ID is required' }, 400);
+  if (!c.env?.DB) return jsonResponse([]);
+
+  const now = Date.now();
+  const toParam = c.req.query('to');
+  const fromParam = c.req.query('from');
+  const to = toParam ? Date.parse(toParam) : now;
+  const from = fromParam ? Date.parse(fromParam) : to - 24 * 60 * 60 * 1000;
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) {
+    return jsonResponse({ error: 'Invalid from/to; use ISO dates with from before to' }, 400);
+  }
+  if (to - from > MAX_TRIP_RANGE_MS) return jsonResponse({ error: 'Range too long; at most 31 days' }, 400);
+
+  const device = await getDeviceFromDb(c.env.DB, id);
+  if (!device) return jsonResponse({ error: 'Device not found' }, 404);
+  const companies = await getCompaniesFromDb(c.env.DB);
+  if (filterDevicesForList(user, undefined, companies, [device]).length === 0) return jsonResponse({ error: 'Forbidden for target device' }, 403);
+  return { device, from, to, now };
+}
+
+/** Trips overlapping the range: from the trips table (synced first), else computed on the fly. */
+async function tripsForRange(db: D1Like, device: DeviceRecord, from: number, to: number, now: number): Promise<DeviceTrip[]> {
+  if (await syncDeviceTrips(db, device)) {
+    const stored = await readStoredTrips(db, device, from, to);
+    if (stored) return stored;
+  }
+  // Read a little before the range so a trip under way at `from` keeps its real start.
+  const reports = await getTrackerTripReports(db, device, from - 60 * 60 * 1000, to);
+  return computeTrips(device.id, reports, now).filter((t) => Date.parse(t.end.t) >= from && Date.parse(t.start.t) <= to);
+}
+
+/** GET /api/devices/:id/trips?from=ISO&to=ISO — trips with start/end, trigger and idle periods, newest first. */
+export const getDeviceTripsController = async (c: Context) => {
+  const scope = await resolveDeviceRange(c);
+  if (scope instanceof Response) return scope;
+  return jsonResponse(await tripsForRange(c.env.DB, scope.device, scope.from, scope.to, scope.now));
+};
+
+/**
+ * GET /api/devices/:id/activity?from=ISO&to=ISO&include=routine
+ * Device timeline, newest first: ignition on/off, movement / idling / stationary (the same states
+ * trips are built from), trip start/end, status changes (power, battery, GPS jamming, immobiliser,
+ * roaming, boot lock) and the tracker's own alarms (vibration while parked, harsh driving, …).
+ * Events during a trip carry its tripId. Routine reports are left out unless include=routine.
+ */
+export const getDeviceActivityController = async (c: Context) => {
+  const scope = await resolveDeviceRange(c);
+  if (scope instanceof Response) return scope;
+  const { device, from, to, now } = scope;
+  const includeRoutine = c.req.query('include') === 'routine';
+
+  const samples = (await getTrackerActivityRows(c.env.DB, device, from - 60 * 60 * 1000, to, 20000)).reverse(); // oldest first
+  const trips = await tripsForRange(c.env.DB, device, from, to, now);
+  return jsonResponse(buildActivityEvents(device.id, samples, trips, from, to, includeRoutine));
 };
 
 export const createDeviceController = async (c: Context) => {

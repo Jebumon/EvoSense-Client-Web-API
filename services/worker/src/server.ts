@@ -11,6 +11,8 @@ import { serve } from '@hono/node-server';
 import app from './index';
 import { getDatabaseAdapter } from './db';
 import { hydrateStateIfNeeded } from './services/stateService';
+import { startTripSyncJob } from './services/tripStoreService';
+import { getDevicesFromDb } from './services/dbReadService';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -47,6 +49,14 @@ async function bootstrap() {
       console.log('---------------------------------------------------------');
     }
   );
+
+  // Keep the trips table current (creates it on first run). Failures only log; the API keeps serving.
+  try {
+    const db = getDatabaseAdapter();
+    startTripSyncJob(db, () => getDevicesFromDb(db));
+  } catch (err) {
+    console.warn('⚠️ Trip sync not started:', err);
+  }
 
   const shutdown = () => {
     console.log('\n🛑 Shutting down EvoSenseFleet Web API server gracefully...');

@@ -34,6 +34,14 @@ export interface UserRecord extends User {
 export interface DeviceRecord extends FleetDevice {
   parameters?: DeviceParameters;
   imei?: string;
+  /** SIM identity, from the tracker */
+  imsi?: string;
+  msisdn?: string;
+  iccid?: string;
+  serialNumber?: string;
+  firmwareVersion?: string;
+  model?: string;
+  manufacturer?: string;
 }
 
 export interface StreamSubscriber {

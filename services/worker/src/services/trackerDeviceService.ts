@@ -1,4 +1,5 @@
 import type { D1Like, DeviceJourneyEvent, DeviceRecord } from '../types';
+import type { TripReport } from './tripService';
 
 /**
  * Reads devices written by the telematics ingestion backend (EvoSense-OracleBackend).
@@ -30,6 +31,10 @@ type TrackerDeviceRow = {
   customer_id: string | null;
   device_model: string | null;
   manufacturer: string | null;
+  firmware_version: string | null;
+  iccid: string | null;
+  imsi: string | null;
+  phone_number: string | null;
   status: string | null;
   last_seen_at: string | Date | null;
   registered_at: string | Date | null;
@@ -147,6 +152,13 @@ function mapDevice(
     id: `${TRACKER_DEVICE_ID_PREFIX}${row.id}`,
     name: label ? `${label} · ${identifier}` : identifier,
     imei: row.imei ?? undefined,
+    imsi: row.imsi ?? undefined,
+    msisdn: row.phone_number ?? undefined,
+    iccid: row.iccid ?? undefined,
+    serialNumber: row.serial_number ?? undefined,
+    firmwareVersion: row.firmware_version ?? undefined,
+    model: row.device_model ?? undefined,
+    manufacturer: row.manufacturer ?? undefined,
     // Devices belong to the parent company unless customer_id names a known company.
     tenantId: customer && companyIds.has(customer) ? customer : PARENT_COMPANY_ID,
     status: mapStatus(row, lastCommunication),
@@ -189,7 +201,8 @@ async function readTrackerDevices(db: D1Like, q: string, companyIds: Set<string>
 
   const rows = await safeAll<TrackerDeviceRow>(
     db,
-    `SELECT id, device_uid, imei, serial_number, customer_id, device_model, manufacturer, status, last_seen_at, registered_at
+    `SELECT id, device_uid, imei, serial_number, customer_id, device_model, manufacturer, firmware_version,
+            iccid, imsi, phone_number, status, last_seen_at, registered_at
      FROM ${q}.devices
      WHERE status IS NULL OR status <> 'DECOMMISSIONED'`,
   );
@@ -251,13 +264,8 @@ export async function getTrackerDeviceEvents(
   if (!schema) return [];
   const q = `\`${schema}\``;
 
-  let numericId: string | null = null;
-  if (device.id.startsWith(TRACKER_DEVICE_ID_PREFIX)) {
-    numericId = device.id.slice(TRACKER_DEVICE_ID_PREFIX.length);
-  } else if (device.imei) {
-    numericId = (await safeAll<{ id: number }>(db, `SELECT id FROM ${q}.devices WHERE imei = ? LIMIT 1`, device.imei))[0]?.id?.toString() ?? null;
-  }
-  if (!numericId || !/^\d+$/.test(numericId)) return [];
+  const numericId = await resolveTrackerId(db, q, device);
+  if (!numericId) return [];
 
   const safeLimit = Math.max(1, Math.min(Math.floor(limit) || 100, 500));
   const rows = await safeAll<TelemetryRow>(
@@ -283,4 +291,150 @@ export async function getTrackerDeviceEvents(
     longitude: toNumber(row.longitude) as number,
     heading: toNumber(row.heading_deg),
   }));
+}
+
+/** The ingestion backend's numeric device id for a web-client device (tracker-N id, or matched by IMEI). */
+export async function resolveTrackerId(db: D1Like, q: string, device: DeviceRecord): Promise<string | null> {
+  let numericId: string | null = null;
+  if (device.id.startsWith(TRACKER_DEVICE_ID_PREFIX)) {
+    numericId = device.id.slice(TRACKER_DEVICE_ID_PREFIX.length);
+  } else if (device.imei) {
+    numericId = (await safeAll<{ id: number }>(db, `SELECT id FROM ${q}.devices WHERE imei = ? LIMIT 1`, device.imei))[0]?.id?.toString() ?? null;
+  }
+  return numericId && /^\d+$/.test(numericId) ? numericId : null;
+}
+
+function toSqlUtc(ms: number): string {
+  return new Date(ms).toISOString().replace('T', ' ').replace('Z', '');
+}
+
+const MAX_TRIP_REPORTS = 50_000;
+
+/** Reports for trip detection, oldest first, between two instants. */
+export async function getTrackerTripReports(db: D1Like, device: DeviceRecord, fromMs: number, toMs: number): Promise<TripReport[]> {
+  const { schema } = await getTrackerSchema(db);
+  if (!schema) return [];
+  const q = `\`${schema}\``;
+  const numericId = await resolveTrackerId(db, q, device);
+  if (!numericId) return [];
+
+  const rows = await safeAll<TelemetryRow & { id: number | string }>(
+    db,
+    `SELECT r.id, ${TELEMETRY_COLUMNS}
+     FROM ${q}.telemetry_reports r
+     WHERE r.device_id = ? AND r.report_timestamp >= ? AND r.report_timestamp <= ?
+     ORDER BY r.report_timestamp ASC, r.id ASC
+     LIMIT ${MAX_TRIP_REPORTS}`,
+    Number(numericId),
+    toSqlUtc(fromMs),
+    toSqlUtc(toMs),
+  );
+
+  return rows
+    .map((row): TripReport | null => {
+      const t = toIso(row.report_timestamp);
+      if (!t) return null;
+      const lat = toNumber(row.latitude);
+      const lng = toNumber(row.longitude);
+      return {
+        id: String(row.id),
+        t: new Date(t).getTime(),
+        ignition: toBool(row.ignition_state),
+        voltage: toNumber(row.external_voltage_v) ?? null,
+        speed: toNumber(row.speed_kph) ?? null,
+        lat: lat ?? null,
+        lng: lng ?? null,
+      };
+    })
+    .filter((r): r is TripReport => r !== null);
+}
+
+type ActivityRow = {
+  id: number | string;
+  report_timestamp: string | Date | null;
+  latitude: string | number | null;
+  longitude: string | number | null;
+  speed_kph: string | number | null;
+  ignition_state: number | boolean | null;
+  external_voltage_v: string | number | null;
+  raw_reason_flags: string | number | null;
+  gps_valid: number | boolean | null;
+  immobilised: number | boolean | null;
+  network_roaming: number | boolean | null;
+  gps_jammer_detected: number | boolean | null;
+  luggage_compartment_unlocked: number | boolean | null;
+  device_battery_level_percent: string | number | null;
+};
+
+export type ActivitySample = {
+  id: string;
+  t: string;
+  lat: number | null;
+  lng: number | null;
+  speed: number | null;
+  ignition: boolean;
+  voltage: number | null;
+  flags: number;
+  gpsValid: boolean;
+  immobilised: boolean;
+  roaming: boolean;
+  gpsJammed: boolean;
+  bootUnlocked: boolean;
+  battery: number | null;
+};
+
+/** Reports with their reason flags, newest first, between two instants. */
+export async function getTrackerActivityRows(
+  db: D1Like,
+  device: DeviceRecord,
+  fromMs: number,
+  toMs: number,
+  limit: number,
+): Promise<ActivitySample[]> {
+  const { schema } = await getTrackerSchema(db);
+  if (!schema) return [];
+  const q = `\`${schema}\``;
+  const numericId = await resolveTrackerId(db, q, device);
+  if (!numericId) return [];
+  const safeLimit = Math.max(1, Math.min(Math.floor(limit) || 500, 5000));
+
+  const rows = await safeAll<ActivityRow>(
+    db,
+    `SELECT r.id, r.report_timestamp, r.latitude, r.longitude, r.speed_kph, r.ignition_state, r.external_voltage_v, r.raw_reason_flags,
+            r.gps_valid, r.immobilised, r.network_roaming, r.gps_jammer_detected, r.luggage_compartment_unlocked,
+            r.device_battery_level_percent
+     FROM ${q}.telemetry_reports r
+     WHERE r.device_id = ? AND r.report_timestamp >= ? AND r.report_timestamp <= ?
+     ORDER BY r.report_timestamp DESC
+     LIMIT ${safeLimit}`,
+    Number(numericId),
+    toSqlUtc(fromMs),
+    toSqlUtc(toMs),
+  );
+
+  return rows
+    .map((row): ActivitySample | null => {
+      const t = toIso(row.report_timestamp);
+      if (!t) return null;
+      const lat = toNumber(row.latitude);
+      const lng = toNumber(row.longitude);
+      const valid = lat !== undefined && lng !== undefined && !(lat === 0 && lng === 0);
+      return {
+        id: String(row.id),
+        t,
+        lat: valid ? lat! : null,
+        lng: valid ? lng! : null,
+        speed: toNumber(row.speed_kph) ?? null,
+        ignition: toBool(row.ignition_state),
+        voltage: toNumber(row.external_voltage_v) ?? null,
+        flags: toNumber(row.raw_reason_flags) ?? 0,
+        gpsValid: toBool(row.gps_valid),
+        immobilised: toBool(row.immobilised),
+        roaming: toBool(row.network_roaming),
+        gpsJammed: toBool(row.gps_jammer_detected),
+        bootUnlocked: toBool(row.luggage_compartment_unlocked),
+        battery: toNumber(row.device_battery_level_percent) ?? null,
+      };
+    })
+    .filter((r): r is ActivitySample => r !== null);
 }
