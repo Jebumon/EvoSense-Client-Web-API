@@ -55,8 +55,10 @@ const TELEMETRY_COLUMNS = `r.device_id, r.report_timestamp, r.received_at, r.gps
   r.latitude, r.longitude, r.speed_kph, r.heading_deg, r.external_voltage_v,
   r.device_battery_level_percent, r.gsm_signal_strength, r.gnss_satellites_in_use`;
 
+// Schema names are always used inside backticks, so hyphens (e.g. `EvoSense-DB0`) are fine;
+// only backticks or other unexpected characters could break out of the quoting.
 function safeIdentifier(value: string): string | null {
-  return /^[A-Za-z0-9_$]+$/.test(value) ? value : null;
+  return /^[A-Za-z0-9_$-]{1,64}$/.test(value) ? value : null;
 }
 
 function toIso(value: string | Date | null | undefined): string | undefined {
