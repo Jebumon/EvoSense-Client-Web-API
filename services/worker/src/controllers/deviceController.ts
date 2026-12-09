@@ -6,7 +6,7 @@ import { hasPermission } from '../services/permissionService';
 import { filterDevicesFor, filterDeviceEventsFor, canAccessCompany, getCompanyScopeForRequest, filterDevicesForList, getCompanyScopeForRequestFromList } from '../services/companyService';
 import { getDeviceById, saveDevice, deleteDevice } from '../repositories/deviceRepository';
 import { getCompanyById } from '../repositories/companyRepository';
-import { getCompaniesFromDb, getDevicesFromDb, getDeviceEventsFromDb, getDeviceFromDb } from '../services/dbReadService';
+import { getCompaniesFromDb, getDevicesFromDb, getDeviceFromDb, getDeviceJourneyFromDb } from '../services/dbReadService';
 import { isRelationalPersistenceEnabled } from '../services/stateService';
 import { recordAuditEvent } from '../services/auditService';
 import { persistStateIfEnabled } from '../services/persistenceService';
@@ -35,11 +35,15 @@ export const getDeviceController = async (c: Context) => {
   const id = c.req.param('id');
   if (!id) return jsonResponse({ error: 'Device ID is required' }, 400);
 
-  let device = getDeviceById(id);
   if (isRelationalPersistenceEnabled() && c.env?.DB) {
-    device = await getDeviceFromDb(c.env.DB, id) ?? device;
+    const dbDevice = await getDeviceFromDb(c.env.DB, id);
+    if (!dbDevice) return jsonResponse({ error: 'Device not found' }, 404);
+    const companies = await getCompaniesFromDb(c.env.DB);
+    if (filterDevicesForList(user, undefined, companies, [dbDevice]).length === 0) return jsonResponse({ error: 'Forbidden for target device' }, 403);
+    return jsonResponse(dbDevice);
   }
 
+  const device = getDeviceById(id);
   if (!device) return jsonResponse({ error: 'Device not found' }, 404);
   if (!filterDevicesFor(user).includes(device)) return jsonResponse({ error: 'Forbidden for target device' }, 403);
 
@@ -53,16 +57,20 @@ export const getDeviceEventsController = async (c: Context) => {
 
   const id = c.req.param('id');
   if (!id) return jsonResponse({ error: 'Device ID is required' }, 400);
+  const limitParam = Number(c.req.query('limit') ?? '100');
+  const limit = Number.isFinite(limitParam) ? limitParam : 100;
+
+  if (isRelationalPersistenceEnabled() && c.env?.DB) {
+    const dbDevice = await getDeviceFromDb(c.env.DB, id);
+    if (!dbDevice) return jsonResponse({ error: 'Device not found' }, 404);
+    const companies = await getCompaniesFromDb(c.env.DB);
+    if (filterDevicesForList(user, undefined, companies, [dbDevice]).length === 0) return jsonResponse({ error: 'Forbidden for target device' }, 403);
+    return jsonResponse(await getDeviceJourneyFromDb(c.env.DB, dbDevice, limit));
+  }
+
   const device = getDeviceById(id);
   if (!device) return jsonResponse({ error: 'Device not found' }, 404);
   if (!filterDevicesFor(user).includes(device)) return jsonResponse({ error: 'Forbidden for target device' }, 403);
-
-  const limitParam = Number(c.req.query('limit') ?? '100');
-  const limit = Number.isFinite(limitParam) ? limitParam : 100;
-  if (isRelationalPersistenceEnabled() && c.env?.DB) {
-    const events = await getDeviceEventsFromDb(c.env.DB, device.id);
-    return jsonResponse(events.slice(0, limit));
-  }
 
   return jsonResponse(filterDeviceEventsFor(device.id, limit));
 };

@@ -8,6 +8,7 @@ import type {
   FleetEvent,
 } from '@evosensefleet/shared';
 import type { DeviceRecord } from '../types';
+import { getTrackerDeviceEvents, getTrackerDevices, getTrackerSchema, mergeTrackerDevices } from './trackerDeviceService';
 
 async function queryPayloadRows<T>(db: D1Like, table: string): Promise<T[]> {
   const rows = await db.prepare(`SELECT payload FROM ${table}`).bind().all<{ payload: string }>();
@@ -26,8 +27,17 @@ export async function getCompaniesFromDb(db: D1Like): Promise<Company[]> {
   return queryPayloadRows<Company>(db, 'companies');
 }
 
+/** Devices created in this app (payload rows) merged with devices from the telematics ingestion backend. */
 export async function getDevicesFromDb(db: D1Like): Promise<DeviceRecord[]> {
-  return queryPayloadRows<DeviceRecord>(db, 'devices');
+  const tracker = await getTrackerSchema(db);
+  // When the ingestion backend's normalized `devices` table lives in this same database,
+  // it has no `payload` column, so there are no app-created payload rows to read.
+  const appDevices = tracker.isCurrentDatabase ? [] : await queryPayloadRows<DeviceRecord>(db, 'devices');
+  if (!tracker.schema) return appDevices;
+
+  const companies = await queryPayloadRows<Company>(db, 'companies');
+  const trackerDevices = await getTrackerDevices(db, new Set(companies.map((company) => company.id)));
+  return mergeTrackerDevices(appDevices, trackerDevices);
 }
 
 export async function getDriversFromDb(db: D1Like): Promise<Driver[]> {
@@ -46,6 +56,14 @@ export async function getEventsFromDb(db: D1Like): Promise<FleetEvent[]> {
   return queryPayloadRows<FleetEvent>(db, 'events');
 }
 
+/** Journey events: live GPS history from the ingestion backend when available, else stored app events. */
+export async function getDeviceJourneyFromDb(db: D1Like, device: DeviceRecord, limit: number): Promise<DeviceJourneyEvent[]> {
+  const live = await getTrackerDeviceEvents(db, device, limit);
+  if (live.length > 0) return live;
+  const stored = await getDeviceEventsFromDb(db, device.id);
+  return stored.slice(0, limit);
+}
+
 export async function getDeviceEventsFromDb(db: D1Like, deviceId: string): Promise<DeviceJourneyEvent[]> {
   const rows = await db.prepare('SELECT payload FROM device_events WHERE device_id = ?').bind(deviceId).all<{ payload: string }>();
   return rows
@@ -62,11 +80,6 @@ export async function getDeviceEventsFromDb(db: D1Like, deviceId: string): Promi
 }
 
 export async function getDeviceFromDb(db: D1Like, deviceId: string): Promise<DeviceRecord | null> {
-  const rows = await db.prepare('SELECT payload FROM devices WHERE id = ?').bind(deviceId).all<{ payload: string }>();
-  if (rows.length === 0) return null;
-  try {
-    return JSON.parse(rows[0].payload) as DeviceRecord;
-  } catch {
-    return null;
-  }
+  const devices = await getDevicesFromDb(db);
+  return devices.find((device) => device.id === deviceId) ?? null;
 }
