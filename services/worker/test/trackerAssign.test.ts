@@ -11,6 +11,8 @@ import {
   mapDevice,
   mergeTrackerDevices,
   PARENT_COMPANY_ID,
+  resolveCompanyForCustomer,
+  toTrackerCustomerId,
   type TrackerDeviceRow,
 } from '../src/services/trackerDeviceService';
 
@@ -187,7 +189,7 @@ test('assign: missing or too-long companyId is 400', async () => {
   const { db } = fakeDb();
   const token = login(user());
   assert.equal((await assign(token, {}, db)).status, 400);
-  assert.equal((await assign(token, { companyId: 'x'.repeat(21) }, db)).status, 400);
+  assert.equal((await assign(token, { companyId: 'x'.repeat(65) }, db)).status, 400);
 });
 
 test('assign: unknown company is 404', async () => {
@@ -211,4 +213,27 @@ test('assign: parent admin sets customer_id and ACTIVE in the tracker schema, an
   assert.equal(device.tenantId, 'company-acme');
   assert.equal(device.unassigned, false);
   assert.equal(device.trackerStatus, 'ACTIVE');
+});
+
+// A company created by the app is `company-<13-digit ms>` (21 characters); customer_id holds 20.
+const longCompany = 'company-1765300000123';
+
+test('a 21-character company id is stored cut to 20 and read back as that company', () => {
+  const stored = toTrackerCustomerId(longCompany);
+  assert.equal(stored.length, 20);
+  assert.equal(resolveCompanyForCustomer(stored, [PARENT_COMPANY_ID, longCompany]), longCompany);
+  const device = mapDevice(row({ customer_id: stored, status: 'ACTIVE' }), undefined, undefined, new Set([longCompany]));
+  assert.equal(device.tenantId, longCompany);
+});
+
+test('a cut customer_id shared by two companies maps to neither', () => {
+  const other = 'company-1765300000129';
+  assert.equal(resolveCompanyForCustomer(toTrackerCustomerId(longCompany), [longCompany, other]), undefined);
+});
+
+test('assign: a 21-character company id passes the length check (then 404 for an unknown company)', async () => {
+  const { db, calls } = fakeDb();
+  const res = await assign(login(user()), { companyId: longCompany }, db);
+  assert.equal(res.status === 404, true); // fake DB only knows company-acme; the length check no longer rejects it
+  assert.equal(calls.some((c) => c.sql.startsWith('UPDATE')), false);
 });

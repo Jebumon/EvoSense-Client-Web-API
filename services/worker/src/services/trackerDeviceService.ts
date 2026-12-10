@@ -137,6 +137,24 @@ export const UNASSIGNED_TRACKER_STATUS = 'ON-STOCK';
 /** Status a tracker gets once it is assigned to a customer company. */
 export const ASSIGNED_TRACKER_STATUS = 'ACTIVE';
 
+/** The ingestion `devices.customer_id` column is VARCHAR(20); longer company ids are stored cut to this. */
+export const TRACKER_CUSTOMER_ID_MAX = 20;
+
+/** What is written to `devices.customer_id` for a company id. */
+export function toTrackerCustomerId(companyId: string): string {
+  return companyId.slice(0, TRACKER_CUSTOMER_ID_MAX);
+}
+
+/** The company a stored `customer_id` names: an exact id, or the one company whose id it is the cut form of. */
+export function resolveCompanyForCustomer(customer: string, companyIds: Iterable<string>): string | undefined {
+  if (!customer) return undefined;
+  const ids = Array.from(companyIds);
+  if (ids.includes(customer)) return customer;
+  if (customer.length < TRACKER_CUSTOMER_ID_MAX) return undefined;
+  const matches = ids.filter((id) => id.length > TRACKER_CUSTOMER_ID_MAX && toTrackerCustomerId(id) === customer);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 /**
  * A tracker is unassigned while it is still in stock with the parent company: status ON-STOCK and
  * owned by the parent company (customer_id empty, the parent company, or no company this app knows).
@@ -164,7 +182,7 @@ export function mapDevice(
   const label = [row.manufacturer, row.device_model].filter(Boolean).join(' ').trim();
   const identifier = row.imei || row.device_uid || row.serial_number || String(row.id);
   // Devices belong to the parent company unless customer_id names a known company.
-  const tenantId = customer && companyIds.has(customer) ? customer : PARENT_COMPANY_ID;
+  const tenantId = resolveCompanyForCustomer(customer, companyIds) ?? PARENT_COMPANY_ID;
 
   return {
     id: `${TRACKER_DEVICE_ID_PREFIX}${row.id}`,
@@ -239,7 +257,7 @@ export async function assignTrackerToCompany(
   try {
     const result = (await db
       .prepare(`UPDATE ${q}.devices SET customer_id = ?, status = ? WHERE id = ?`)
-      .bind(companyId, ASSIGNED_TRACKER_STATUS, Number(numericId))
+      .bind(toTrackerCustomerId(companyId), ASSIGNED_TRACKER_STATUS, Number(numericId))
       .run()) as { affectedRows?: number } | null;
     clearTrackerDeviceCache();
     return result && typeof result.affectedRows === 'number' && result.affectedRows === 0 ? 'not-tracker' : 'ok';

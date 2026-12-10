@@ -12,7 +12,7 @@ import { isRelationalPersistenceEnabled } from '../services/stateService';
 import { recordAuditEvent } from '../services/auditService';
 import { persistStateIfEnabled } from '../services/persistenceService';
 import { validateIMEI } from '../utils/validators';
-import { assignTrackerToCompany, getTrackerActivityRows, getTrackerReportLog, getTrackerTripReports } from '../services/trackerDeviceService';
+import { assignTrackerToCompany, toTrackerCustomerId, getTrackerActivityRows, getTrackerReportLog, getTrackerTripReports } from '../services/trackerDeviceService';
 import { buildActivityEvents, decodeReasons } from '../services/deviceEventService';
 import { readStoredTrips, syncDeviceTrips } from '../services/tripStoreService';
 import type { DeviceTrip } from '../services/tripService';
@@ -353,8 +353,9 @@ export const cancelDeviceCommandController = async (c: Context) => {
   return jsonResponse({ ok: true });
 };
 
-/** customer_id in the ingestion `devices` table is VARCHAR(20). */
-const MAX_COMPANY_ID_LENGTH = 20;
+/** Company ids are `company-<timestamp>` (21 characters); the ingestion `customer_id` column is VARCHAR(20), so
+ * the tracker stores the cut form (see toTrackerCustomerId) and reads map it back to the company. */
+const MAX_COMPANY_ID_LENGTH = 64;
 
 /**
  * POST /api/devices/:id/assign { companyId } — parent company only. Moves a tracker to a company:
@@ -378,6 +379,10 @@ export const assignDeviceCompanyController = async (c: Context) => {
 
   const companies = await getCompaniesFromDb(db);
   if (!companies.some((company) => company.id === companyId)) return jsonResponse({ error: 'Target company not found' }, 404);
+  // A cut customer_id must name exactly one company, or the tracker would show under the wrong one.
+  if (companies.filter((company) => toTrackerCustomerId(company.id) === toTrackerCustomerId(companyId)).length > 1) {
+    return jsonResponse({ error: 'Another company has an id too similar to store on a tracker' }, 409);
+  }
   const device = await getDeviceFromDb(db, id);
   if (!device) return jsonResponse({ error: 'Device not found' }, 404);
 
