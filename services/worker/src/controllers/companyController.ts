@@ -10,6 +10,7 @@ import { deleteCompany, getCompanyById, saveCompany } from '../repositories/comp
 import { getUsers } from '../repositories/userRepository';
 import { getAssetsFromDb, getDevicesFromDb, getDriversFromDb } from '../services/dbReadService';
 import { recordAuditEvent } from '../services/auditService';
+import { savePayloadRow } from '../services/payloadRows';
 import type { D1Like } from '../types';
 import { persistStateIfEnabled } from '../services/persistenceService';
 
@@ -125,4 +126,45 @@ export const deleteCompanyController = async (c: Context) => {
   recordAuditEvent(user, 'delete', 'company', id, id, `${user.name} deleted company ${company.name}`);
 
   return jsonResponse({ ok: true });
+};
+
+/** PUT /api/companies/:id { name?, status? } — renames a company or sets it active/inactive. Needs companies.edit. */
+export const updateCompanyController = async (c: Context) => {
+  const user = getUser(c);
+  if (!user) return jsonResponse({ error: 'Your session has expired. Sign in again.' }, 401);
+  if (!hasPermission(user, 'companies.edit')) return jsonResponse({ error: 'You do not have permission to edit companies (needs companies.edit).' }, 403);
+  const db = c.env?.DB as D1Like | undefined;
+  if (!db) return jsonResponse({ error: 'The server has no database connection, so companies cannot be changed right now.' }, 503);
+
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  if (!body || typeof body !== 'object') return jsonResponse({ error: 'The request was not valid JSON.' }, 400);
+
+  const companies = await getCompaniesFromDb(db);
+  const company = companies.find((item) => item.id === c.req.param('id'));
+  if (!company) return jsonResponse({ error: 'Company not found.' }, 404);
+  if (!filterCompaniesForList(user, undefined, companies).some((item) => item.id === company.id)) {
+    return jsonResponse({ error: 'You cannot edit that company.' }, 403);
+  }
+
+  const updated: Company = { ...company };
+  if ('name' in body) {
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name) return jsonResponse({ error: 'Company name is required.' }, 400);
+    updated.name = name;
+  }
+  if ('status' in body) {
+    if (body.status !== 'active' && body.status !== 'inactive') return jsonResponse({ error: 'Status must be active or inactive.' }, 400);
+    if (body.status === 'inactive' && (company.id === PARENT_COMPANY_ID || company.id === user.tenantId)) {
+      return jsonResponse({ error: 'You cannot deactivate the parent company or your own company.' }, 400);
+    }
+    updated.status = body.status;
+  }
+
+  if (!(await savePayloadRow(db, 'companies', updated.id, updated))) {
+    console.error(`[companies] INSERT INTO companies did not store ${updated.id}`);
+    return jsonResponse({ error: 'The database did not save the company. Check the server log and that its user may write to the companies table.' }, 500);
+  }
+  saveCompany(updated);
+  recordAuditEvent(user, 'update', 'company', updated.id, updated.id, `${user.name} updated company ${updated.name}`);
+  return jsonResponse(updated);
 };

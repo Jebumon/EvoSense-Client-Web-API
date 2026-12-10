@@ -70,6 +70,12 @@ export function sanitizePermissions(input: unknown, role: UserRole): UserPermiss
     }
   }
 
+  // Any action on a module needs seeing it: the app hides a module without its View permission.
+  for (const permission of Array.from(set)) {
+    const view = `${permission.split('.')[0]}.view` as UserPermission;
+    if (allowed.includes(view)) set.add(view);
+  }
+
   return Array.from(set);
 }
 

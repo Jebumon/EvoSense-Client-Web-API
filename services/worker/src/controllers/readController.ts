@@ -207,6 +207,13 @@ export const deleteAssetController = async (c: Context) => {
   if (!asset) return jsonResponse({ error: 'Asset not found' }, 404);
 
   await db.prepare('DELETE FROM assets WHERE id = ?').bind(asset.id).run();
+  // The database adapter reports a failed statement as success, so check the row is really gone;
+  // otherwise the asset would come back at the next refresh.
+  const stillThere = await db.prepare('SELECT id FROM assets WHERE id = ?').bind(asset.id).first<{ id: string }>();
+  if (stillThere) {
+    console.error(`[assets] DELETE FROM assets did not remove ${asset.id}; does the database user have DELETE permission?`);
+    return jsonResponse({ error: 'The database did not delete this asset. Check that its user may delete rows, then try again.' }, 500);
+  }
   deleteAsset(asset.id);
   recordAuditEvent(user, 'delete', 'asset', asset.id, asset.tenantId, `${user.name} deleted asset ${asset.name}`);
   return jsonResponse({ ok: true });
@@ -237,4 +244,84 @@ export const getEventsController = async (c: Context) => {
   }
 
   return jsonResponse(filterEventsFor(scope.user, scope.companyId));
+};
+
+const ASSET_STATUSES = ['active', 'inactive', 'maintenance'] as const;
+
+/**
+ * PUT /api/assets/:id { name?, type?, status?, location?, value?, driverId? } — edits the asset's settings and
+ * driver (driverId null removes the driver). Needs assets.update. The device link has its own endpoint.
+ */
+export const updateAssetController = async (c: Context) => {
+  const user = getUser(c);
+  if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
+  if (!hasPermission(user, 'assets.update')) return jsonResponse({ error: 'Forbidden: missing assets.update permission' }, 403);
+  const db = c.env?.DB as D1Like | undefined;
+  if (!db) return jsonResponse({ error: 'Updating assets needs the database' }, 503);
+
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  if (!body || typeof body !== 'object') return jsonResponse({ error: 'Invalid request body' }, 400);
+
+  const companies = await getCompaniesFromDb(db);
+  const asset = filterAssetsForList(user, undefined, companies, await getAssetsFromDb(db)).find((a) => a.id === c.req.param('id'));
+  if (!asset) return jsonResponse({ error: 'Asset not found' }, 404);
+
+  const { device: _linked, ...stored } = asset;
+  const updated: Asset = { ...stored };
+
+  if ('name' in body) {
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name) return jsonResponse({ error: 'Name is required' }, 400);
+    updated.name = name;
+  }
+  if ('type' in body) {
+    const type = typeof body.type === 'string' ? body.type.trim() : '';
+    if (!type) return jsonResponse({ error: 'Type is required' }, 400);
+    updated.type = type;
+  }
+  if ('status' in body) {
+    if (!ASSET_STATUSES.includes(body.status as (typeof ASSET_STATUSES)[number])) return jsonResponse({ error: 'Status must be active, inactive or maintenance' }, 400);
+    updated.status = body.status as Asset['status'];
+  }
+  if ('location' in body) {
+    if (typeof body.location !== 'string') return jsonResponse({ error: 'Location must be text' }, 400);
+    updated.location = body.location.trim();
+  }
+  if ('value' in body) {
+    const value = body.value === null || body.value === '' ? 0 : Number(body.value);
+    if (!Number.isFinite(value) || value < 0) return jsonResponse({ error: 'Value must be a number' }, 400);
+    updated.value = value;
+  }
+  let driverName: string | undefined;
+  if ('driverId' in body) {
+    if (body.driverId === null || body.driverId === '') {
+      updated.driverId = '';
+    } else if (typeof body.driverId === 'string') {
+      const driver = (await getDriversFromDb(db)).find((d) => d.id === body.driverId);
+      if (!driver) return jsonResponse({ error: 'Driver not found' }, 404);
+      if (driver.tenantId !== asset.tenantId) return jsonResponse({ error: "A driver must belong to the asset's company" }, 400);
+      updated.driverId = driver.id;
+      driverName = driver.name;
+    } else {
+      return jsonResponse({ error: 'driverId must be a driver id, or null to remove the driver' }, 400);
+    }
+  }
+
+  // Only this asset's row is written, not the whole app state.
+  await db
+    .prepare('INSERT INTO assets (id, payload, updated_at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE payload = VALUES(payload), updated_at = VALUES(updated_at)')
+    .bind(updated.id, JSON.stringify(updated), new Date().toISOString())
+    .run();
+  if (getAssetById(updated.id)) saveAsset(updated);
+  recordAuditEvent(
+    user,
+    'update',
+    'asset',
+    updated.id,
+    updated.tenantId,
+    'driverId' in body ? (driverName ? `${user.name} assigned driver ${driverName} to asset ${updated.name}` : `${user.name} removed the driver from asset ${updated.name}`) : `${user.name} updated asset ${updated.name}`,
+  );
+
+  const device = updated.deviceId ? (await getDevicesFromDb(db)).find((d) => d.id === updated.deviceId) : undefined;
+  return jsonResponse(enrichAssetsWithDevices([updated], device ? [device] : [])[0]);
 };

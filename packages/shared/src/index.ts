@@ -151,6 +151,8 @@ export type Asset = {
   type: string;
   status: 'active' | 'inactive' | 'maintenance';
   deviceId?: string;
+  /** The driver assigned to this asset, if any. */
+  driverId?: string;
   /** Read-only: the linked device with its live data, filled in when assets are listed. */
   device?: FleetDevice | null;
   location: string;

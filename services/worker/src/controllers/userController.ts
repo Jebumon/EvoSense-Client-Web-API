@@ -9,6 +9,9 @@ import { hashPassword } from '../utils/crypto';
 import { recordAuditEvent } from '../services/auditService';
 import { canAccessCompany, filterUsersFor, inScope } from '../services/companyService';
 import { persistStateIfEnabled } from '../services/persistenceService';
+import { deletePayloadRow } from '../services/payloadRows';
+import { sessions } from '../repositories/authRepository';
+import type { D1Like } from '../types';
 import { validateEmail, validatePhone } from '../utils/validators';
 
 export const getUsersController = (c: Context) => {
@@ -49,6 +52,13 @@ export const createUserController = async (c: Context) => {
     if (!company) return jsonResponse({ error: 'Target company not found' }, 404);
     if (!canAccessCompany(user, targetTenantId)) return jsonResponse({ error: 'Forbidden for target company' }, 403);
 
+    if (Array.isArray(body.permissions) && body.permissions.length === 0) {
+      return jsonResponse({ error: 'Select at least one permission for the user.' }, 400);
+    }
+    const granted = sanitizePermissions(body.permissions, body.role as any);
+    const notYours = granted.filter((permission) => !hasPermission(user, permission));
+    if (notYours.length) return jsonResponse({ error: `You cannot give permissions you do not have yourself: ${notYours.join(', ')}.` }, 403);
+
     const newUser: UserRecord = {
       id: `u-${Date.now()}`,
       name: body.name.trim(),
@@ -59,7 +69,7 @@ export const createUserController = async (c: Context) => {
       status: 'active',
       createdAt: new Date().toISOString(),
       phone: body.phone || '',
-      permissions: sanitizePermissions(body.permissions, body.role as any),
+      permissions: granted,
     };
 
     saveUser(newUser);
@@ -118,7 +128,12 @@ export const updateUserController = async (c: Context) => {
       existing.phone = phone;
     }
     if (Array.isArray(body.permissions)) {
-      existing.permissions = sanitizePermissions(body.permissions, existing.role);
+      if (body.permissions.length === 0) return jsonResponse({ error: 'Select at least one permission for the user.' }, 400);
+      const next = sanitizePermissions(body.permissions, existing.role);
+      const before = new Set(sanitizePermissions(existing.permissions, existing.role));
+      const notYours = next.filter((permission) => !before.has(permission) && !hasPermission(user, permission));
+      if (notYours.length) return jsonResponse({ error: `You cannot give permissions you do not have yourself: ${notYours.join(', ')}.` }, 403);
+      existing.permissions = next;
     }
 
     saveUser(existing);
@@ -143,9 +158,23 @@ export const deleteUserController = async (c: Context) => {
   if (!inScope(user, existing.tenantId)) return jsonResponse({ error: 'Forbidden for target user' }, 403);
   if (existing.id === user.id) return jsonResponse({ error: 'Users cannot delete their own account' }, 400);
 
+  const db = c.env?.DB as D1Like | undefined;
+  if (db) {
+    // Users are reloaded from this table on every request, and saving state only adds or updates rows,
+    // so the row itself has to be deleted or the user comes back.
+    if (!(await deletePayloadRow(db, 'users', id))) {
+      console.error(`[users] DELETE FROM users did not remove ${id}; does the database user have DELETE permission?`);
+      return jsonResponse({ error: 'The database did not delete this user. Check that its user may delete rows, then try again.' }, 500);
+    }
+    // Sign the deleted user out everywhere, including saved sessions.
+    for (const [token, session] of Array.from(sessions.entries())) {
+      if (session.user.id !== id) continue;
+      sessions.delete(token);
+      await db.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run();
+    }
+  }
   deleteUser(id);
   recordAuditEvent(user, 'delete', 'user', existing.id, existing.tenantId, `${user.name} deleted user ${existing.email}`);
-  await persistStateIfEnabled(c);
 
   return jsonResponse({ ok: true });
 };

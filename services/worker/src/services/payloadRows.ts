@@ -1,0 +1,26 @@
+import type { D1Like } from '../types';
+
+type PayloadTable = 'drivers' | 'assets' | 'users' | 'companies';
+
+/**
+ * The database adapter reports a failed statement as success, so these helpers read the row back and
+ * return false when the write did not take effect (instead of letting the app claim it worked).
+ */
+
+/** Inserts or replaces one payload row; true when the stored row now holds exactly this payload. */
+export async function savePayloadRow(db: D1Like, table: PayloadTable, id: string, payload: unknown): Promise<boolean> {
+  const json = JSON.stringify(payload);
+  await db
+    .prepare(`INSERT INTO ${table} (id, payload, updated_at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE payload = VALUES(payload), updated_at = VALUES(updated_at)`)
+    .bind(id, json, new Date().toISOString())
+    .run();
+  const row = await db.prepare(`SELECT payload FROM ${table} WHERE id = ?`).bind(id).first<{ payload: string }>();
+  return row?.payload === json;
+}
+
+/** Deletes one payload row; true when the row is gone afterwards. */
+export async function deletePayloadRow(db: D1Like, table: PayloadTable, id: string): Promise<boolean> {
+  await db.prepare(`DELETE FROM ${table} WHERE id = ?`).bind(id).run();
+  const row = await db.prepare(`SELECT id FROM ${table} WHERE id = ?`).bind(id).first<{ id: string }>();
+  return !row;
+}
