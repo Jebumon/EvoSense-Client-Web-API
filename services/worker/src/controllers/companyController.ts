@@ -6,7 +6,11 @@ import { hasPermission } from '../services/permissionService';
 import { canAccessCompany, filterCompaniesFor, filterCompaniesForList } from '../services/companyService';
 import { isRelationalPersistenceEnabled } from '../services/stateService';
 import { getCompaniesFromDb } from '../services/dbReadService';
-import { getCompanyById, saveCompany } from '../repositories/companyRepository';
+import { deleteCompany, getCompanyById, saveCompany } from '../repositories/companyRepository';
+import { getUsers } from '../repositories/userRepository';
+import { getAssetsFromDb, getDevicesFromDb, getDriversFromDb } from '../services/dbReadService';
+import { recordAuditEvent } from '../services/auditService';
+import type { D1Like } from '../types';
 import { persistStateIfEnabled } from '../services/persistenceService';
 
 export const getCompaniesController = async (c: Context) => {
@@ -70,4 +74,55 @@ export const createCompanyController = async (c: Context) => {
   } catch {
     return jsonResponse({ error: 'Invalid request body' }, 400);
   }
+};
+
+const PARENT_COMPANY_ID = 'company-parent';
+
+/**
+ * DELETE /api/companies/:id — removes an empty company. The parent company, the caller's own company and
+ * any company that still has child companies, users, devices, assets or drivers cannot be deleted.
+ */
+export const deleteCompanyController = async (c: Context) => {
+  const user = getUser(c);
+  if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
+  if (!hasPermission(user, 'companies.delete')) return jsonResponse({ error: 'Forbidden: missing companies.delete permission' }, 403);
+
+  const id = c.req.param('id');
+  if (!id) return jsonResponse({ error: 'Company ID is required' }, 400);
+  const db = c.env?.DB as D1Like | undefined;
+
+  const companies = db ? await getCompaniesFromDb(db) : Array.from(filterCompaniesFor(user));
+  const company = companies.find((item) => item.id === id);
+  if (!company) return jsonResponse({ error: 'Company not found' }, 404);
+  if (!filterCompaniesForList(user, undefined, companies).some((item) => item.id === id)) {
+    return jsonResponse({ error: 'Forbidden for target company' }, 403);
+  }
+  if (id === PARENT_COMPANY_ID) return jsonResponse({ error: 'The parent company cannot be deleted' }, 400);
+  if (id === user.tenantId) return jsonResponse({ error: 'You cannot delete your own company' }, 400);
+
+  const inUse: string[] = [];
+  const children = companies.filter((item) => item.parentCompanyId === id).length;
+  if (children) inUse.push(`${children} child ${children === 1 ? 'company' : 'companies'}`);
+  const userCount = getUsers().filter((item) => item.tenantId === id).length;
+  if (userCount) inUse.push(`${userCount} ${userCount === 1 ? 'user' : 'users'}`);
+  if (db) {
+    const devices = (await getDevicesFromDb(db)).filter((item) => item.tenantId === id).length;
+    if (devices) inUse.push(`${devices} ${devices === 1 ? 'device' : 'devices'}`);
+    const assets = (await getAssetsFromDb(db)).filter((item) => item.tenantId === id).length;
+    if (assets) inUse.push(`${assets} ${assets === 1 ? 'asset' : 'assets'}`);
+    const drivers = (await getDriversFromDb(db)).filter((item) => item.tenantId === id).length;
+    if (drivers) inUse.push(`${drivers} ${drivers === 1 ? 'driver' : 'drivers'}`);
+  }
+  if (inUse.length) {
+    return jsonResponse({ error: `${company.name} still has ${inUse.join(', ')}. Move or delete them first.` }, 409);
+  }
+
+  if (db) {
+    // State is saved by upserting rows, so a removed company has to be deleted from the table explicitly.
+    await db.prepare('DELETE FROM companies WHERE id = ?').bind(id).run();
+  }
+  deleteCompany(id);
+  recordAuditEvent(user, 'delete', 'company', id, id, `${user.name} deleted company ${company.name}`);
+
+  return jsonResponse({ ok: true });
 };
