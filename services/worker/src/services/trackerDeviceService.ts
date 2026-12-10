@@ -443,3 +443,101 @@ export async function getTrackerActivityRows(
     })
     .filter((r): r is ActivitySample => r !== null);
 }
+
+export type TrackerReportRow = {
+  id: string;
+  reportTime: string;
+  receivedAt: string | null;
+  /** Seconds from the device's report time to arrival at the server (null when unknown). */
+  latencySeconds: number | null;
+  lat: number | null;
+  lng: number | null;
+  gpsValid: boolean;
+  speedKph: number | null;
+  ignition: boolean;
+  externalVoltage: number | null;
+  battery: number | null;
+  satellites: number | null;
+  sequence: number | null;
+  reasonFlags: number;
+  protocol: string | null;
+  /** The tracker sent this from its memory (buffered while offline), so a long latency is expected. */
+  stored: boolean;
+};
+
+/** Raw report log for the Activity tab, newest first. */
+export async function getTrackerReportLog(db: D1Like, device: DeviceRecord, fromMs: number, toMs: number, limit: number): Promise<TrackerReportRow[]> {
+  const { schema } = await getTrackerSchema(db);
+  if (!schema) return [];
+  const q = `\`${schema}\``;
+  const numericId = await resolveTrackerId(db, q, device);
+  if (!numericId) return [];
+  const safeLimit = Math.max(1, Math.min(Math.floor(limit) || 500, 5000));
+
+  type Row = {
+    id: number | string;
+    report_timestamp: string | Date | null;
+    received_at: string | Date | null;
+    stored_at: string | Date | null;
+    stored_report: number | boolean | null;
+    latitude: string | number | null;
+    longitude: string | number | null;
+    gps_valid: number | boolean | null;
+    speed_kph: string | number | null;
+    ignition_state: number | boolean | null;
+    external_voltage_v: string | number | null;
+    device_battery_level_percent: string | number | null;
+    gnss_satellites_in_use: string | number | null;
+    sequence_number: string | number | null;
+    raw_reason_flags: string | number | null;
+    protocol: string | null;
+  };
+  const rows = await safeAll<Row>(
+    db,
+    `SELECT r.id, r.report_timestamp, r.received_at, p.created_at AS stored_at, r.stored_report,
+            r.latitude, r.longitude, r.gps_valid, r.speed_kph, r.ignition_state,
+            r.external_voltage_v, r.device_battery_level_percent, r.gnss_satellites_in_use, r.sequence_number,
+            r.raw_reason_flags, r.protocol
+     FROM ${q}.telemetry_reports r
+     LEFT JOIN ${q}.telemetry_raw_payloads p ON p.telemetry_report_id = r.id
+     WHERE r.device_id = ? AND r.report_timestamp >= ? AND r.report_timestamp <= ?
+     ORDER BY r.report_timestamp DESC, r.id DESC
+     LIMIT ${safeLimit}`,
+    Number(numericId),
+    toSqlUtc(fromMs),
+    toSqlUtc(toMs),
+  );
+
+  return rows
+    .map((row): TrackerReportRow | null => {
+      const reportTime = toIso(row.report_timestamp);
+      if (!reportTime) return null;
+      // Received time: received_at when it is a real arrival time; older rows have the report time
+      // copied there, so fall back to when the raw packet was saved (set by MySQL on insert).
+      const recorded = toIso(row.received_at) ?? null;
+      const storedAt = toIso(row.stored_at) ?? null;
+      const receivedAt = recorded && recorded !== reportTime ? recorded : storedAt ?? recorded;
+      const lat = toNumber(row.latitude);
+      const lng = toNumber(row.longitude);
+      const hasFix = lat !== undefined && lng !== undefined && !(lat === 0 && lng === 0);
+      return {
+        id: String(row.id),
+        reportTime,
+        receivedAt,
+        latencySeconds: receivedAt ? Math.round((Date.parse(receivedAt) - Date.parse(reportTime)) / 1000) : null,
+        lat: hasFix ? (lat as number) : null,
+        lng: hasFix ? (lng as number) : null,
+        gpsValid: toBool(row.gps_valid),
+        speedKph: toNumber(row.speed_kph) ?? null,
+        ignition: toBool(row.ignition_state),
+        externalVoltage: toNumber(row.external_voltage_v) ?? null,
+        battery: toNumber(row.device_battery_level_percent) ?? null,
+        satellites: toNumber(row.gnss_satellites_in_use) ?? null,
+        sequence: toNumber(row.sequence_number) ?? null,
+        reasonFlags: toNumber(row.raw_reason_flags) ?? 0,
+        protocol: row.protocol ?? null,
+        stored: toBool(row.stored_report),
+      };
+    })
+    .filter((r): r is TrackerReportRow => r !== null);
+}

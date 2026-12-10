@@ -11,8 +11,8 @@ import { isRelationalPersistenceEnabled } from '../services/stateService';
 import { recordAuditEvent } from '../services/auditService';
 import { persistStateIfEnabled } from '../services/persistenceService';
 import { validateIMEI } from '../utils/validators';
-import { getTrackerActivityRows, getTrackerTripReports } from '../services/trackerDeviceService';
-import { buildActivityEvents } from '../services/deviceEventService';
+import { getTrackerActivityRows, getTrackerReportLog, getTrackerTripReports } from '../services/trackerDeviceService';
+import { buildActivityEvents, decodeReasons } from '../services/deviceEventService';
 import { readStoredTrips, syncDeviceTrips } from '../services/tripStoreService';
 import type { DeviceTrip } from '../services/tripService';
 import type { D1Like } from '../types';
@@ -159,6 +159,28 @@ export const getDeviceActivityController = async (c: Context) => {
   const samples = (await getTrackerActivityRows(c.env.DB, device, from - 60 * 60 * 1000, to, 20000)).reverse(); // oldest first
   const trips = await tripsForRange(c.env.DB, device, from, to, now);
   return jsonResponse(buildActivityEvents(device.id, samples, trips, from, to, includeRoutine));
+};
+
+/**
+ * GET /api/devices/:id/reports?from=ISO&to=ISO&limit=N
+ * Raw report log (Activity tab), newest first: report time, received time, latency, position,
+ * every reason the tracker gave (including routine ones such as GPS fix and sleep start),
+ * and the device's firmware version.
+ */
+export const getDeviceReportsController = async (c: Context) => {
+  const scope = await resolveDeviceRange(c);
+  if (scope instanceof Response) return scope;
+  const limitParam = Number(c.req.query('limit') ?? '1000');
+  const rows = await getTrackerReportLog(c.env.DB, scope.device, scope.from, scope.to, Number.isFinite(limitParam) ? limitParam : 1000);
+  return jsonResponse({
+    firmwareVersion: scope.device.firmwareVersion ?? null,
+    model: scope.device.model ?? null,
+    reports: rows.map(({ reasonFlags, ...row }) => ({
+      ...row,
+      firmwareVersion: scope.device.firmwareVersion ?? null,
+      events: decodeReasons(reasonFlags).map((r) => ({ code: r.code, label: r.label, severity: r.severity })),
+    })),
+  });
 };
 
 export const createDeviceController = async (c: Context) => {
