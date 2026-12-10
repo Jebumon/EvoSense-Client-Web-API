@@ -170,6 +170,39 @@ The worker API now provides complete CRUD operations for user, device, driver, a
 - Streams real-time device telemetry and alerts
 - Keep-alive ping every 15 seconds
 
+## Geofences, Notifications, Odometer and Units
+
+All values are stored in SI (metres, metres per second). A device (or an asset with no device) has one unit
+choice, `unitSystem` (`metric` = km, km/h; `imperial` = mi, mph), used only for display. The asset linked to a
+device shows and changes the device's choice, so the two pages always agree.
+
+New tables (`fleet_*`) are created on first use in the app's database; if they cannot be created these features
+stay off and the rest of the API keeps working.
+
+### Geofences
+- **GET** `/api/geofences` - the caller's own geofences plus the app-wide ones they can see
+- **POST** `/api/geofences` - `{ name, scope: 'user' | 'app', shape, deviceIds?, notifyOnEnter?, notifyOnExit?, tenantId? }`
+  - `shape`: `{ type: 'circle', center: { lat, lng }, radiusM }` (10 m to 500 km) or `{ type: 'polygon', points: [{ lat, lng }, ...] }` (3 to 200 points)
+  - `scope: 'user'` is private to the caller; `scope: 'app'` covers a company (and those below it) and needs the **manager** or **admin** role
+  - `deviceIds` empty = every device the geofence's audience can see
+- **PUT** `/api/geofences/:id` - edit your own, or an app-wide one of your company (manager/admin)
+- **DELETE** `/api/geofences/:id`
+
+### Notifications
+- **GET** `/api/notifications?limit=50&unread=1` - `{ notifications, unreadCount }` for the caller
+- **POST** `/api/notifications/read` - `{ ids: string[] }` or `{ all: true }`
+- **GET / PUT** `/api/assets/:id/notification-settings` - the caller's choice of events for this asset: `{ events: { geofence_enter, geofence_exit, ignition_on, ignition_off, overspeed } }` (geofence events default on, the others off)
+
+Events come from a background job (see `DEVICE_PROCESSING_*` in `.env.example`) that reads each tracker's new reports
+from the ingestion tables and never writes to them. A device starts from its latest report when first seen, and
+events older than an hour update state without notifying.
+
+### Odometer and units
+- **PUT** `/api/assets/:id/odometer` - `{ value, unitSystem? }` (vehicle assets only; `value` in km or miles, stored in metres). Driving adds to it automatically.
+- **PUT** `/api/assets/:id` also accepts `unitSystem` and `speedLimitMps` (metres per second, or `null` to clear)
+- **PUT** `/api/devices/:id/settings` - `{ unitSystem }` (needs `devices.update`)
+- Assets returned by `GET /api/assets` carry `unitSystem`, and vehicles carry `odometerM`; devices carry `unitSystem`.
+
 ## Demo Credentials
 
 ```

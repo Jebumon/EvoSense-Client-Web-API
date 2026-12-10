@@ -13,6 +13,7 @@ import { getDatabaseAdapter } from './db';
 import { hydrateStateIfNeeded } from './services/stateService';
 import { startTripSyncJob } from './services/tripStoreService';
 import { getDevicesFromDb } from './services/dbReadService';
+import { startDeviceProcessorJob } from './services/deviceProcessor';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -56,6 +57,13 @@ async function bootstrap() {
     startTripSyncJob(db, () => getDevicesFromDb(db));
   } catch (err) {
     console.warn('⚠️ Trip sync not started:', err);
+  }
+
+  // Geofence / notification / odometer processing. Failures only log; the API keeps serving.
+  try {
+    startDeviceProcessorJob(getDatabaseAdapter());
+  } catch (err) {
+    console.warn('⚠️ Device processor not started:', err);
   }
 
   const shutdown = () => {

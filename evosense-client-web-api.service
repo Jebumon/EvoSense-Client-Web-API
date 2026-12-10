@@ -12,7 +12,6 @@ RestartSec=5
 Environment=NODE_ENV=production
 Environment=PORT=3000
 Environment=HOST=0.0.0.0
-Environment=DATABASE_PATH=/opt/evosense-client-web-api/data/evosense.db
 
 [Install]
 WantedBy=multi-user.target

@@ -18,6 +18,8 @@ import { readStoredTrips, syncDeviceTrips } from '../services/tripStoreService';
 import type { DeviceTrip } from '../services/tripService';
 import type { D1Like } from '../types';
 import { computeTrips } from '../services/tripService';
+import { setDeviceUnitSystem } from '../services/deviceSettingsService';
+import { isUnitSystem, unitSystemFromSpeedUnit } from '../utils/units';
 import { cancelDeviceCommand, listDeviceCommands, queueDeviceCommand, validateCommand } from '../services/deviceCommandService';
 
 const MAX_TRIP_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
@@ -196,13 +198,14 @@ export const createDeviceController = async (c: Context) => {
       name?: string;
       imei?: string;
       tenantId?: string;
-      settings?: { speedUnit?: string };
+      settings?: { speedUnit?: string; unitSystem?: string };
     }>();
 
     if (!body.name?.trim()) return jsonResponse({ error: 'Name is required' }, 400);
     if (!body.imei || !validateIMEI(body.imei)) return jsonResponse({ error: 'IMEI must be 15 digits' }, 400);
 
-    const speedUnit = body.settings?.speedUnit === 'mi/h' ? 'mi/h' : 'km/h';
+    const unitSystem = isUnitSystem(body.settings?.unitSystem) ? body.settings.unitSystem : unitSystemFromSpeedUnit(body.settings?.speedUnit) ?? 'metric';
+    const speedUnit = unitSystem === 'imperial' ? 'mi/h' : 'km/h';
 
     const targetTenantId = body.tenantId ?? user.tenantId;
     if (!getCompanyById(targetTenantId)) return jsonResponse({ error: 'Target company not found' }, 404);
@@ -228,7 +231,8 @@ export const createDeviceController = async (c: Context) => {
       speedUnit,
       ignitionStatus: 'off',
       movementStatus: 'stationary',
-      settings: { speedUnit },
+      settings: { speedUnit, unitSystem },
+      unitSystem,
       createdAt: new Date().toISOString(),
       imei: body.imei,
       parameters: {
@@ -246,6 +250,7 @@ export const createDeviceController = async (c: Context) => {
     };
 
     saveDevice(device);
+    if (c.env?.DB) await setDeviceUnitSystem(c.env.DB as D1Like, device.id, unitSystem);
     recordAuditEvent(user, 'create', 'device', device.id, device.tenantId, `${user.name} created device ${device.name}`);
     await persistStateIfEnabled(c);
 
@@ -395,4 +400,27 @@ export const assignDeviceCompanyController = async (c: Context) => {
   console.log(`[devices] ${user.email ?? user.id} assigned ${device.imei ?? device.id} (${device.id}) to ${companyId}`);
 
   return jsonResponse((await getDeviceFromDb(db, device.id)) ?? { ...device, tenantId: companyId, unassigned: false, trackerStatus: 'ACTIVE' });
+};
+
+/**
+ * PUT /api/devices/:id/settings { unitSystem: 'metric' | 'imperial' } — kilometres or miles for this device.
+ * The asset linked to the device shows (and changes) the same choice. Needs devices.update.
+ */
+export const updateDeviceSettingsController = async (c: Context) => {
+  const user = getUser(c);
+  if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
+  if (!hasPermission(user, 'devices.update')) return jsonResponse({ error: 'Forbidden: missing devices.update permission' }, 403);
+  const db = c.env?.DB as D1Like | undefined;
+  if (!db) return jsonResponse({ error: 'Device settings need the database' }, 503);
+
+  const id = c.req.param('id');
+  const device = id ? await getDeviceFromDb(db, id) : null;
+  if (!device) return jsonResponse({ error: 'Device not found' }, 404);
+  const companies = await getCompaniesFromDb(db);
+  if (filterDevicesForList(user, undefined, companies, [device]).length === 0) return jsonResponse({ error: 'Forbidden for target device' }, 403);
+
+  const body = await c.req.json<{ unitSystem?: unknown }>().catch(() => null);
+  if (!isUnitSystem(body?.unitSystem)) return jsonResponse({ error: 'unitSystem must be metric or imperial' }, 400);
+  if (!(await setDeviceUnitSystem(db, device.id, body.unitSystem))) return jsonResponse({ error: 'Could not save the unit setting; is the database reachable?' }, 503);
+  return jsonResponse((await getDeviceFromDb(db, device.id)) ?? device);
 };

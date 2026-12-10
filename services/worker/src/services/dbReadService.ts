@@ -9,6 +9,7 @@ import type {
 } from '@evosensefleet/shared';
 import type { DeviceRecord } from '../types';
 import { getTrackerDeviceEvents, getTrackerDevices, getTrackerSchema, mergeTrackerDevices } from './trackerDeviceService';
+import { applyDeviceUnitSystems } from './deviceSettingsService';
 
 async function queryPayloadRows<T>(db: D1Like, table: string): Promise<T[]> {
   const rows = await db.prepare(`SELECT payload FROM ${table}`).bind().all<{ payload: string }>();
@@ -27,17 +28,26 @@ export async function getCompaniesFromDb(db: D1Like): Promise<Company[]> {
   return queryPayloadRows<Company>(db, 'companies');
 }
 
-/** Devices created in this app (payload rows) merged with devices from the telematics ingestion backend. */
+/**
+ * Devices created in this app (payload rows) merged with devices from the telematics ingestion backend,
+ * each with its unit choice (km or miles).
+ */
 export async function getDevicesFromDb(db: D1Like): Promise<DeviceRecord[]> {
   const tracker = await getTrackerSchema(db);
   // When the ingestion backend's normalized `devices` table lives in this same database,
   // it has no `payload` column, so there are no app-created payload rows to read.
   const appDevices = tracker.isCurrentDatabase ? [] : await queryPayloadRows<DeviceRecord>(db, 'devices');
-  if (!tracker.schema) return appDevices;
+  if (!tracker.schema) return applyDeviceUnitSystems(db, appDevices);
 
   const companies = await queryPayloadRows<Company>(db, 'companies');
   const trackerDevices = await getTrackerDevices(db, new Set(companies.map((company) => company.id)));
-  return mergeTrackerDevices(appDevices, trackerDevices);
+  return applyDeviceUnitSystems(db, mergeTrackerDevices(appDevices, trackerDevices));
+}
+
+/** Who can be notified: id, name, role, company and status (never the password hash). */
+export async function getUsersFromDb(db: D1Like): Promise<Array<{ id: string; name: string; role: string; tenantId: string; status: string }>> {
+  const users = await queryPayloadRows<{ id: string; name: string; role: string; tenantId: string; status: string }>(db, 'users');
+  return users.map((u) => ({ id: u.id, name: u.name, role: u.role, tenantId: u.tenantId, status: u.status }));
 }
 
 export async function getDriversFromDb(db: D1Like): Promise<Driver[]> {

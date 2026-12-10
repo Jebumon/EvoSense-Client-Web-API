@@ -8,9 +8,7 @@ This guide provides complete instructions for deploying the **EvoSense Client We
 
 - **Runtime**: Lightweight Node.js 22 LTS with Hono framework (`@hono/node-server`).
 - **Memory Footprint**: ~35MB - 45MB RAM (Ideal for 1 GB RAM Free Tier VM).
-- **Database Engine Options**:
-  - **Option A**: Fully-managed **OCI MySQL HeatWave Database Service** (MDS).
-  - **Option B**: Embedded Zero-Dependency SQLite (`./data/evosense.db`) or JSON persistence (`./data/app_state.json`).
+- **Database**: **OCI MySQL HeatWave Database Service** (MDS); `MYSQL_HOST` is required.
 - **Front-end Compatibility**: 100% unchanged API endpoints (`/api/auth/*`, `/api/devices/*`, `/api/telemetry/*`, `/api/overview`, etc.).
 
 ---

@@ -27,6 +27,11 @@ import { saveAsset, getAssetById, deleteAsset } from '../repositories/deviceRepo
 import { attachAssetsToDevices, checkAssetDeviceLink, enrichAssetsWithDevices } from '../services/assetDeviceService';
 import { recordAuditEvent } from '../services/auditService';
 import type { D1Like } from '../types';
+import { decorateAssets } from '../services/assetDecorator';
+import { setDeviceUnitSystem } from '../services/deviceSettingsService';
+import { setOdometer } from '../services/odometerService';
+import { getAssetNotificationToggles, normalizeToggles, saveAssetNotificationToggles } from '../services/notificationService';
+import { distanceToMeters, isUnitSystem, isVehicleType, type UnitSystem } from '../utils/units';
 
 type ScopedRequest = { user: AuthUser; companyId?: string } | { error: Response };
 
@@ -91,7 +96,7 @@ export const getAssetsController = async (c: Context) => {
     const visible = filterAssetsForList(scope.user, scope.companyId ?? undefined, companies, assets);
     // Each asset carries its linked device's data (the same record the Devices page shows).
     const devices = visible.some((a) => a.deviceId) ? await getDevicesFromDb(c.env.DB) : [];
-    return jsonResponse(enrichAssetsWithDevices(visible, devices));
+    return jsonResponse(await decorateAssets(c.env.DB, enrichAssetsWithDevices(visible, devices), devices));
   }
 
   return jsonResponse(filterAssetsFor(scope.user, scope.companyId));
@@ -140,7 +145,7 @@ export const setAssetDeviceController = async (c: Context) => {
   if (getAssetById(updated.id)) saveAsset(updated);
   recordAuditEvent(user, 'update', 'asset', updated.id, updated.tenantId, device ? `${user.name} linked device ${device.name} to asset ${updated.name}` : `${user.name} removed the device from asset ${updated.name}`);
 
-  return jsonResponse(enrichAssetsWithDevices([updated], device ? [device] : [])[0]);
+  return jsonResponse((await decorateAssets(db, enrichAssetsWithDevices([updated], device ? [device] : []), device ? [device] : []))[0]);
 };
 
 export const createAssetController = async (c: Context) => {
@@ -292,6 +297,20 @@ export const updateAssetController = async (c: Context) => {
     if (!Number.isFinite(value) || value < 0) return jsonResponse({ error: 'Value must be a number' }, 400);
     updated.value = value;
   }
+  let newUnit: UnitSystem | undefined;
+  if ('unitSystem' in body) {
+    if (!isUnitSystem(body.unitSystem)) return jsonResponse({ error: 'unitSystem must be metric or imperial' }, 400);
+    newUnit = body.unitSystem;
+  }
+  if ('speedLimitMps' in body) {
+    if (body.speedLimitMps === null || body.speedLimitMps === '') {
+      delete updated.speedLimitMps;
+    } else {
+      const limit = Number(body.speedLimitMps);
+      if (!Number.isFinite(limit) || limit <= 0 || limit > 100) return jsonResponse({ error: 'The speed limit must be above 0 and at most 360 km/h' }, 400);
+      updated.speedLimitMps = limit;
+    }
+  }
   let driverName: string | undefined;
   if ('driverId' in body) {
     if (body.driverId === null || body.driverId === '') {
@@ -304,6 +323,15 @@ export const updateAssetController = async (c: Context) => {
       driverName = driver.name;
     } else {
       return jsonResponse({ error: 'driverId must be a driver id, or null to remove the driver' }, 400);
+    }
+  }
+
+  // One unit choice: the linked device's when there is one (so the device page shows the same), else the asset's own.
+  if (newUnit) {
+    if (updated.deviceId) {
+      if (!(await setDeviceUnitSystem(db, updated.deviceId, newUnit))) return jsonResponse({ error: 'Could not save the unit setting; is the database reachable?' }, 503);
+    } else {
+      updated.unitSystem = newUnit;
     }
   }
 
@@ -323,5 +351,63 @@ export const updateAssetController = async (c: Context) => {
   );
 
   const device = updated.deviceId ? (await getDevicesFromDb(db)).find((d) => d.id === updated.deviceId) : undefined;
-  return jsonResponse(enrichAssetsWithDevices([updated], device ? [device] : [])[0]);
+  return jsonResponse((await decorateAssets(db, enrichAssetsWithDevices([updated], device ? [device] : []), device ? [device] : []))[0]);
+};
+
+/** The asset this user may see (and, with `edit`, change), or an error response. */
+async function visibleAsset(c: Context, edit: boolean): Promise<{ user: AuthUser; db: D1Like; asset: Asset } | Response> {
+  const user = getUser(c);
+  if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
+  const permission: UserPermission = edit ? 'assets.update' : 'assets.view';
+  if (!hasPermission(user, permission)) return jsonResponse({ error: `Forbidden: missing ${permission} permission` }, 403);
+  const db = c.env?.DB as D1Like | undefined;
+  if (!db) return jsonResponse({ error: 'This needs the database' }, 503);
+  const companies = await getCompaniesFromDb(db);
+  const asset = filterAssetsForList(user, undefined, companies, await getAssetsFromDb(db)).find((a) => a.id === c.req.param('id'));
+  if (!asset) return jsonResponse({ error: 'Asset not found' }, 404);
+  return { user, db, asset };
+}
+
+/**
+ * PUT /api/assets/:id/odometer { value, unitSystem? } — a user sets a vehicle's odometer. `value` is in the unit
+ * system's distance unit (km or miles; the asset's own choice when unitSystem is left out) and is stored in metres.
+ */
+export const setAssetOdometerController = async (c: Context) => {
+  const scope = await visibleAsset(c, true);
+  if (scope instanceof Response) return scope;
+  const { db, asset } = scope;
+  if (!isVehicleType(asset.type)) return jsonResponse({ error: 'Only vehicle assets have an odometer; set the asset type to vehicle, car, truck, van …' }, 400);
+
+  const body = await c.req.json<{ value?: unknown; unitSystem?: unknown }>().catch(() => null);
+  const value = typeof body?.value === 'number' || typeof body?.value === 'string' ? Number(body.value) : NaN;
+  if (!Number.isFinite(value) || value < 0 || value > 10_000_000) return jsonResponse({ error: 'The odometer must be a number from 0 to 10,000,000' }, 400);
+  if (body?.unitSystem !== undefined && !isUnitSystem(body.unitSystem)) return jsonResponse({ error: 'unitSystem must be metric or imperial' }, 400);
+
+  const devices = asset.deviceId ? await getDevicesFromDb(db) : [];
+  const [current] = await decorateAssets(db, enrichAssetsWithDevices([asset], devices), devices);
+  const unit: UnitSystem = (body?.unitSystem as UnitSystem | undefined) ?? current.unitSystem ?? 'metric';
+  if (!(await setOdometer(db, asset.id, distanceToMeters(value, unit)))) return jsonResponse({ error: 'Could not save the odometer; is the database reachable?' }, 503);
+
+  return jsonResponse((await decorateAssets(db, enrichAssetsWithDevices([asset], devices), devices))[0]);
+};
+
+/** GET /api/assets/:id/notification-settings — which events the signed-in user is notified about for this asset. */
+export const getAssetNotificationSettingsController = async (c: Context) => {
+  const scope = await visibleAsset(c, false);
+  if (scope instanceof Response) return scope;
+  return jsonResponse({ assetId: scope.asset.id, events: await getAssetNotificationToggles(scope.db, scope.user.id, scope.asset.id) });
+};
+
+/** PUT /api/assets/:id/notification-settings { events: { geofence_enter: true, … } } — the signed-in user's own choice. */
+export const setAssetNotificationSettingsController = async (c: Context) => {
+  const scope = await visibleAsset(c, false);
+  if (scope instanceof Response) return scope;
+  const body = await c.req.json<{ events?: unknown }>().catch(() => null);
+  if (!body || !body.events || typeof body.events !== 'object') return jsonResponse({ error: 'events is required' }, 400);
+  const current = await getAssetNotificationToggles(scope.db, scope.user.id, scope.asset.id);
+  const toggles = normalizeToggles({ ...current, ...(body.events as Record<string, unknown>) });
+  if (!(await saveAssetNotificationToggles(scope.db, scope.user.id, scope.asset.id, toggles))) {
+    return jsonResponse({ error: 'Could not save the notification settings; is the database reachable?' }, 503);
+  }
+  return jsonResponse({ assetId: scope.asset.id, events: toggles });
 };

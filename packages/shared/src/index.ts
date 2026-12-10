@@ -80,12 +80,20 @@ export type DeviceParameters = {
 
 export type SpeedUnit = 'km/h' | 'mi/h';
 
+/**
+ * The user's choice between kilometres and miles, kept per device (or per asset that has no device).
+ * Stored values are always SI (metres, metres per second); this only decides how they are shown.
+ */
+export type UnitSystem = 'metric' | 'imperial';
+
 export type IgnitionStatus = 'on' | 'off';
 
 export type MovementStatus = 'moving' | 'idling' | 'stationary';
 
 export type DeviceSettings = {
+  /** Legacy: derived from unitSystem (metric = km/h, imperial = mi/h). */
   speedUnit: SpeedUnit;
+  unitSystem?: UnitSystem;
 };
 
 export type FleetDevice = {
@@ -104,8 +112,11 @@ export type FleetDevice = {
   signalStrength?: number;
   gpsSignalStrength?: number;
   temperature: number;
+  /** Always km/h as reported by the tracker; convert with unitSystem to show it. */
   speed: number;
+  /** Label of the unit the user chose to see speeds in (matches unitSystem). */
   speedUnit?: SpeedUnit;
+  unitSystem?: UnitSystem;
   ignitionStatus?: IgnitionStatus;
   movementStatus?: MovementStatus;
   settings?: DeviceSettings;
@@ -159,6 +170,12 @@ export type Asset = {
   value?: number;
   createdAt: string;
   tenantId: string;
+  /** Unit choice. With a linked device it is the device's (one setting, shown on both pages). */
+  unitSystem?: UnitSystem;
+  /** Vehicles only: distance driven in metres, set by a user and increased while the vehicle moves. */
+  odometerM?: number;
+  /** Speed limit in metres per second; going over it can notify (see overspeed). */
+  speedLimitMps?: number;
 };
 
 export type CreateAssetInput = {
@@ -235,4 +252,68 @@ export type FleetEvent = {
     role: UserRole;
   };
   summary: string;
+};
+
+export type GeofenceScope = 'user' | 'app';
+
+export type GeofenceShape =
+  | { type: 'circle'; center: { lat: number; lng: number }; radiusM: number }
+  | { type: 'polygon'; points: Array<{ lat: number; lng: number }> };
+
+/**
+ * A watched area. 'user' geofences belong to one person and only notify them; 'app' geofences are set
+ * by a manager for the whole company and notify everyone who can see the device.
+ */
+export type Geofence = {
+  id: string;
+  name: string;
+  scope: GeofenceScope;
+  /** Company the geofence belongs to (app-wide geofences cover this company and the ones below it). */
+  tenantId: string;
+  ownerUserId: string;
+  ownerName?: string;
+  shape: GeofenceShape;
+  /** Devices it watches; empty means every device the geofence's audience can see. */
+  deviceIds: string[];
+  notifyOnEnter: boolean;
+  notifyOnExit: boolean;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type GeofenceInput = {
+  name: string;
+  scope?: GeofenceScope;
+  tenantId?: string;
+  shape: GeofenceShape;
+  deviceIds?: string[];
+  notifyOnEnter?: boolean;
+  notifyOnExit?: boolean;
+  active?: boolean;
+};
+
+export type NotificationEventType = 'geofence_enter' | 'geofence_exit' | 'ignition_on' | 'ignition_off' | 'overspeed';
+
+/** What a user is notified about for one asset (geofence events are on until switched off). */
+export type AssetNotificationSettings = {
+  assetId: string;
+  events: Record<NotificationEventType, boolean>;
+};
+
+export type FleetNotification = {
+  id: string;
+  type: NotificationEventType;
+  title: string;
+  message: string;
+  deviceId: string;
+  deviceName?: string;
+  assetId?: string;
+  assetName?: string;
+  geofenceId?: string;
+  geofenceName?: string;
+  lat?: number;
+  lng?: number;
+  createdAt: string;
+  readAt: string | null;
 };
