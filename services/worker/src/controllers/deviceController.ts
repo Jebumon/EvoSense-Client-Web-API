@@ -17,6 +17,7 @@ import { readStoredTrips, syncDeviceTrips } from '../services/tripStoreService';
 import type { DeviceTrip } from '../services/tripService';
 import type { D1Like } from '../types';
 import { computeTrips } from '../services/tripService';
+import { cancelDeviceCommand, listDeviceCommands, queueDeviceCommand, validateCommand } from '../services/deviceCommandService';
 
 const MAX_TRIP_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
 
@@ -297,5 +298,55 @@ export const deleteDeviceController = async (c: Context) => {
   recordAuditEvent(user, 'delete', 'device', existing.id, existing.tenantId, `${user.name} deleted device ${existing.name}`);
   await persistStateIfEnabled(c);
 
+  return jsonResponse({ ok: true });
+};
+
+/** The device behind :id, if this user may see it (and, for `permission`, act on it). */
+async function resolveDeviceAccess(c: Context, permission: 'devices.view' | 'devices.update') {
+  const user = getUser(c);
+  if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
+  if (!hasPermission(user, permission)) return jsonResponse({ error: `Forbidden: missing ${permission} permission` }, 403);
+  const id = c.req.param('id');
+  if (!id) return jsonResponse({ error: 'Device ID is required' }, 400);
+  if (!c.env?.DB) return jsonResponse({ error: 'Commands need the tracker database' }, 503);
+  const device = await getDeviceFromDb(c.env.DB, id);
+  if (!device) return jsonResponse({ error: 'Device not found' }, 404);
+  const companies = await getCompaniesFromDb(c.env.DB);
+  if (filterDevicesForList(user, undefined, companies, [device]).length === 0) return jsonResponse({ error: 'Forbidden for target device' }, 403);
+  if (!device.imei) return jsonResponse({ error: 'Device has no IMEI' }, 400);
+  return { user, device, db: c.env.DB as D1Like };
+}
+
+/** GET /api/devices/:id/commands — commands sent to the tracker and its replies, newest first. */
+export const getDeviceCommandsController = async (c: Context) => {
+  const scope = await resolveDeviceAccess(c, 'devices.view');
+  if (scope instanceof Response) return scope;
+  const limit = Number(c.req.query('limit') ?? '200');
+  return jsonResponse({ commands: await listDeviceCommands(scope.db, scope.device, Number.isFinite(limit) ? limit : 200) });
+};
+
+/** POST /api/devices/:id/commands { command: "$TEST" } — queues a command; it is sent when the tracker is connected. */
+export const createDeviceCommandController = async (c: Context) => {
+  const scope = await resolveDeviceAccess(c, 'devices.update');
+  if (scope instanceof Response) return scope;
+  const body = await c.req.json<{ command?: unknown }>().catch(() => ({ command: undefined }));
+  const command = validateCommand(body.command);
+  if (!command) return jsonResponse({ error: 'A command is one line of plain text starting with $, at most 200 characters (e.g. $TEST)' }, 400);
+  const row = await queueDeviceCommand(scope.db, scope.device, command, scope.user);
+  if (!row) return jsonResponse({ error: 'Could not queue the command; is the tracker database reachable?' }, 503);
+  // The row itself records who queued what and when.
+  console.log(`[commands] ${scope.user.email ?? scope.user.id} queued ${command} for ${scope.device.imei}`);
+  return jsonResponse({ command: row }, 201);
+};
+
+/** POST /api/devices/:id/commands/:commandId/cancel — only while it is still queued. */
+export const cancelDeviceCommandController = async (c: Context) => {
+  const scope = await resolveDeviceAccess(c, 'devices.update');
+  if (scope instanceof Response) return scope;
+  const commandId = Number(c.req.param('commandId'));
+  if (!Number.isInteger(commandId) || commandId <= 0) return jsonResponse({ error: 'Invalid command id' }, 400);
+  if (!(await cancelDeviceCommand(scope.db, scope.device, commandId))) {
+    return jsonResponse({ error: 'Only a command that has not been sent yet can be cancelled' }, 409);
+  }
   return jsonResponse({ ok: true });
 };
