@@ -8,6 +8,48 @@ import type { D1Like } from '../types';
  */
 
 const TABLE_SQL = [
+  `CREATE TABLE IF NOT EXISTS fleet_device_plans (
+    device_id VARCHAR(128) NOT NULL PRIMARY KEY,
+    tenant_id VARCHAR(128) NOT NULL,
+    expires_at VARCHAR(10) NOT NULL,
+    payload LONGTEXT NOT NULL,
+    updated_at VARCHAR(40) NOT NULL,
+    INDEX idx_fleet_device_plans_expiry (expires_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS fleet_plan_catalog (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    payload LONGTEXT NOT NULL,
+    updated_at VARCHAR(40) NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS fleet_plan_orders (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    device_id VARCHAR(128) NOT NULL,
+    tenant_id VARCHAR(128) NOT NULL,
+    status VARCHAR(12) NOT NULL,
+    payload LONGTEXT NOT NULL,
+    created_at VARCHAR(40) NOT NULL,
+    INDEX idx_fleet_plan_orders_device (device_id),
+    INDEX idx_fleet_plan_orders_status (status, created_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS fleet_maintenance (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    asset_id VARCHAR(128) NOT NULL,
+    tenant_id VARCHAR(128) NOT NULL,
+    payload LONGTEXT NOT NULL,
+    updated_at VARCHAR(40) NOT NULL,
+    INDEX idx_fleet_maintenance_asset (asset_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  // Devices created in the web app. Its own table (not `devices`, which is the ingestion backend's table when
+  // both live in one database), with a unique IMEI so the same tracker can't be registered twice.
+  `CREATE TABLE IF NOT EXISTS fleet_app_devices (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    imei VARCHAR(20) NOT NULL,
+    tenant_id VARCHAR(128) NOT NULL,
+    payload LONGTEXT NOT NULL,
+    updated_at VARCHAR(40) NOT NULL,
+    UNIQUE KEY uk_fleet_app_devices_imei (imei),
+    INDEX idx_fleet_app_devices_tenant (tenant_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS fleet_device_settings (
     device_id VARCHAR(128) NOT NULL PRIMARY KEY,
     unit_system VARCHAR(10) NOT NULL,
@@ -63,8 +105,30 @@ const TABLE_SQL = [
     last_lng DOUBLE NULL,
     last_ignition TINYINT(1) NULL,
     last_overspeed TINYINT(1) NOT NULL DEFAULT 0,
+    last_voltage DOUBLE NULL,
+    last_battery DOUBLE NULL,
+    last_jam TINYINT(1) NOT NULL DEFAULT 0,
+    alert_times TEXT NULL,
     updated_at VARCHAR(40) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  // Alerts raised from tracker reports (shown on the Alerts page).
+  `CREATE TABLE IF NOT EXISTS fleet_alerts (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    dedupe_key VARCHAR(190) NOT NULL,
+    device_id VARCHAR(128) NOT NULL,
+    payload LONGTEXT NOT NULL,
+    created_at VARCHAR(40) NOT NULL,
+    UNIQUE KEY uk_fleet_alerts_dedupe (dedupe_key),
+    INDEX idx_fleet_alerts_device (device_id, id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+];
+
+/** Columns added after a table first shipped; tried once and ignored when already there. */
+const COLUMN_UPGRADES = [
+  'ALTER TABLE fleet_processing_state ADD COLUMN last_voltage DOUBLE NULL',
+  'ALTER TABLE fleet_processing_state ADD COLUMN last_battery DOUBLE NULL',
+  'ALTER TABLE fleet_processing_state ADD COLUMN last_jam TINYINT(1) NOT NULL DEFAULT 0',
+  'ALTER TABLE fleet_processing_state ADD COLUMN alert_times TEXT NULL',
 ];
 
 const ready = new WeakMap<object, Promise<boolean>>();
@@ -77,6 +141,13 @@ export function ensureFeatureTables(db: D1Like): Promise<boolean> {
       if (!db.exec) return false;
       try {
         for (const sql of TABLE_SQL) await db.exec(sql);
+        for (const sql of COLUMN_UPGRADES) {
+          try {
+            await db.exec(sql);
+          } catch {
+            // the column is already there
+          }
+        }
         return true;
       } catch (err) {
         console.error('[features] could not create geofence/notification tables:', err instanceof Error ? err.message : err);

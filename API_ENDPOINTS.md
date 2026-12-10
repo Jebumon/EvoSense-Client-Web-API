@@ -203,6 +203,39 @@ events older than an hour update state without notifying.
 - **PUT** `/api/devices/:id/settings` - `{ unitSystem }` (needs `devices.update`)
 - Assets returned by `GET /api/assets` carry `unitSystem`, and vehicles carry `odometerM`; devices carry `unitSystem`.
 
+## Devices, Alerts, Maintenance, Plans and Insights
+
+### Creating devices
+`POST /api/devices` stores the device in its own table (`fleet_app_devices`), not in `devices` (which is the ingestion
+backend's table when both live in one database). The IMEI must be 15 digits and **unique**: an IMEI that is already
+registered, as an app device or as a tracker the ingestion backend knows, returns **409**.
+
+### Alerts per asset
+Device alarms (low battery, power disconnected, tampering/GPS jamming, towing, panic, collision, harsh driving,
+movement while parked) are detected by the background job from the tracker's reason flags and reports.
+- **PUT** `/api/assets/:id` accepts `alertRules: { enabled: { towing: true, ... }, lowBatteryPercent? }` (needs `assets.update`). Safety alerts are on by default; harsh driving and parked movement are off.
+- Raised alerts appear in `GET /api/alerts` and notify users per their own `notification-settings` (new event types: `low_battery`, `power_disconnected`, `tampering`, `towing`, `panic`, `collision`, `harsh_driving`, `parked_motion`, `maintenance_due`, `plan_expiring`).
+
+### Maintenance (per asset)
+- **GET** `/api/assets/:id/maintenance` - `{ odometerM, records }`, each with `status` (`ok`, `due_soon`, `overdue`, `unscheduled`), `daysLeft`, `metersLeft`
+- **POST** `/api/assets/:id/maintenance` - `{ kind, name, lastDate?, lastOdometerM?, intervalDays?, intervalM?, nextDueDate?, nextDueOdometerM?, notes? }` (dates `YYYY-MM-DD`, distances in metres)
+- **PUT** `/api/assets/:id/maintenance/:rid`, **DELETE** `/api/assets/:id/maintenance/:rid`
+- **POST** `/api/assets/:id/maintenance/:rid/done` - `{ date?, odometerM?, cost?, notes? }` logs it and works out the next due from the intervals
+- Due soon = within 14 days or 1,000 km. A `maintenance_due` notification is sent once per record and stage.
+
+### Plans and validity
+No payment gateway: a purchase is an **order** that HQ (admins/managers of the parent company) approves, recording how it was paid.
+- **GET** `/api/plans/devices` - validity per visible device (`no_plan`, `active`, `expiring` within 30 days, `expired`)
+- **GET/POST** `/api/plans/catalog`, **PUT/DELETE** `/api/plans/catalog/:id` - the plans on offer (HQ manages)
+- **PUT** `/api/devices/:id/plan` - `{ planName, expiresAt, startedAt? }` (HQ sets validity directly)
+- **POST** `/api/devices/:id/plan/orders` - `{ planId }` asks for more validity; HQ may add `approve: true, paymentRef` to apply it at once
+- **GET** `/api/plans/orders`, **POST** `/api/plans/orders/:id/approve | reject | cancel`
+- Approving adds the plan's months to the current expiry (or to today once expired). `plan_expiring` notifications go out 30, 7 and 1 day before and after expiry. Ingestion is not blocked on expiry.
+
+### Insights
+- **GET** `/api/insights?from=ISO&to=ISO&companyId=` - totals per device, per asset and for the company (and those below it); the Insights page turns it into Excel, CSV or PDF in the browser. Trip totals come from the synced trips table, so they only go back as far as it has data (`tripDataFrom`).
+- **GET** `/api/insights/communication?from=ISO&to=ISO&companyId=` - how well devices communicated (at most 92 days): reports and fix rate, latency, GSM signal (0-31), satellites in use, estimated first fix after a wake-up, silences over 30 minutes, roaming, jamming, reboots, minimum battery, with a good/fair/poor verdict, per device, per asset and per company. Silences need MySQL 8 (`windowQueries: false` otherwise). First fix and satellites in view use the protocol's own GNSS fields when the ingestion database has the optional columns (see `EvoSense-OracleBackend/scripts/add-gnss-columns.sql`), else first fix is estimated.
+
 ## Demo Credentials
 
 ```

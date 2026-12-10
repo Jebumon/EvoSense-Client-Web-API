@@ -10,6 +10,8 @@ import type {
 import type { DeviceRecord } from '../types';
 import { getTrackerDeviceEvents, getTrackerDevices, getTrackerSchema, mergeTrackerDevices } from './trackerDeviceService';
 import { applyDeviceUnitSystems } from './deviceSettingsService';
+import { listAppDevices } from './deviceStoreService';
+import { listFleetAlerts } from './notificationService';
 
 async function queryPayloadRows<T>(db: D1Like, table: string): Promise<T[]> {
   const rows = await db.prepare(`SELECT payload FROM ${table}`).bind().all<{ payload: string }>();
@@ -36,7 +38,9 @@ export async function getDevicesFromDb(db: D1Like): Promise<DeviceRecord[]> {
   const tracker = await getTrackerSchema(db);
   // When the ingestion backend's normalized `devices` table lives in this same database,
   // it has no `payload` column, so there are no app-created payload rows to read.
-  const appDevices = tracker.isCurrentDatabase ? [] : await queryPayloadRows<DeviceRecord>(db, 'devices');
+  const legacy = tracker.isCurrentDatabase ? [] : await queryPayloadRows<DeviceRecord>(db, 'devices');
+  const created = await listAppDevices(db);
+  const appDevices = [...created, ...legacy.filter((d) => !created.some((c) => c.id === d.id))];
   if (!tracker.schema) return applyDeviceUnitSystems(db, appDevices);
 
   const companies = await queryPayloadRows<Company>(db, 'companies');
@@ -58,8 +62,10 @@ export async function getAssetsFromDb(db: D1Like): Promise<Asset[]> {
   return queryPayloadRows<Asset>(db, 'assets');
 }
 
+/** Alerts raised by trackers (newest first), then any older stored ones. */
 export async function getAlertsFromDb(db: D1Like): Promise<FleetAlert[]> {
-  return queryPayloadRows<FleetAlert>(db, 'alerts');
+  const raised = await listFleetAlerts(db);
+  return [...raised, ...(await queryPayloadRows<FleetAlert>(db, 'alerts'))];
 }
 
 export async function getEventsFromDb(db: D1Like): Promise<FleetEvent[]> {

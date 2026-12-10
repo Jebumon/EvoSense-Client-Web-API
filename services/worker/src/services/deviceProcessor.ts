@@ -6,9 +6,10 @@ import { getTrackerSchema, resolveTrackerId } from './trackerDeviceService';
 import { getDescendantCompanyIdsFromList } from './companyService';
 import { listAllGeofences } from './geofenceService';
 import { addToOdometer } from './odometerService';
-import { describeEvent, getAllNotificationSettings, insertNotification, pruneNotifications, recipientsFor, type NotificationPayload } from './notificationService';
-import { emptyState, processReports, type DeviceProcState, type GeofenceRule, type Report } from './processing';
+import { describeEvent, getAllNotificationSettings, insertAlert, insertNotification, pruneNotifications, recipientsFor, type NotificationPayload } from './notificationService';
+import { ALERT_TYPES, DEFAULT_ALERTS_ENABLED, DEFAULT_LOW_BATTERY_PERCENT, emptyState, isAlertType, processReports, type AlertType, type DeviceProcState, type GeofenceRule, type Report } from './processing';
 import { isVehicleType } from '../utils/units';
+import { runScheduledChecks } from './scheduledChecks';
 
 /**
  * Background job: reads each tracker's new reports (after a saved position in `fleet_processing_state`) and
@@ -33,6 +34,10 @@ type StateRow = {
   last_lng: number | string | null;
   last_ignition: number | null;
   last_overspeed: number | null;
+  last_voltage: number | string | null;
+  last_battery: number | string | null;
+  last_jam: number | null;
+  alert_times: string | null;
 };
 
 type ReportRow = {
@@ -43,6 +48,10 @@ type ReportRow = {
   gps_valid: number | boolean | null;
   ignition_state: number | boolean | null;
   speed_kph: number | string | null;
+  raw_reason_flags: number | string | null;
+  external_voltage_v: number | string | null;
+  device_battery_level_percent: number | string | null;
+  gps_jammer_detected: number | boolean | null;
 };
 
 const num = (v: unknown): number | null => {
@@ -68,6 +77,10 @@ function toReport(row: ReportRow): Report | null {
     gpsValid: row.gps_valid === true || row.gps_valid === 1,
     ignition: row.ignition_state === true || row.ignition_state === 1,
     speedKph: num(row.speed_kph),
+    flags: num(row.raw_reason_flags) ?? 0,
+    voltage: num(row.external_voltage_v),
+    battery: num(row.device_battery_level_percent),
+    gpsJammed: row.gps_jammer_detected === true || row.gps_jammer_detected === 1,
   };
 }
 
@@ -80,17 +93,28 @@ function toState(row: StateRow): DeviceProcState {
     lastLng: num(row.last_lng),
     lastIgnition: row.last_ignition === null || row.last_ignition === undefined ? null : row.last_ignition === 1,
     lastOverspeed: row.last_overspeed === 1,
+    lastVoltage: num(row.last_voltage),
+    lastBattery: num(row.last_battery),
+    lastJam: row.last_jam === 1,
+    alertTimes: (() => {
+      try {
+        return row.alert_times ? (JSON.parse(row.alert_times) as DeviceProcState['alertTimes']) : {};
+      } catch {
+        return {};
+      }
+    })(),
   };
 }
 
 async function saveState(db: D1Like, deviceId: string, s: DeviceProcState): Promise<void> {
   await featureRun(
     db,
-    `INSERT INTO fleet_processing_state (device_id, last_report_id, last_t, last_gps_t, last_lat, last_lng, last_ignition, last_overspeed, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO fleet_processing_state (device_id, last_report_id, last_t, last_gps_t, last_lat, last_lng, last_ignition, last_overspeed, last_voltage, last_battery, last_jam, alert_times, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON DUPLICATE KEY UPDATE last_report_id = VALUES(last_report_id), last_t = VALUES(last_t), last_gps_t = VALUES(last_gps_t),
        last_lat = VALUES(last_lat), last_lng = VALUES(last_lng), last_ignition = VALUES(last_ignition),
-       last_overspeed = VALUES(last_overspeed), updated_at = VALUES(updated_at)`,
+       last_overspeed = VALUES(last_overspeed), last_voltage = VALUES(last_voltage), last_battery = VALUES(last_battery),
+       last_jam = VALUES(last_jam), alert_times = VALUES(alert_times), updated_at = VALUES(updated_at)`,
     deviceId,
     s.lastReportId,
     s.lastT,
@@ -99,11 +123,15 @@ async function saveState(db: D1Like, deviceId: string, s: DeviceProcState): Prom
     s.lastLng,
     s.lastIgnition === null ? null : s.lastIgnition ? 1 : 0,
     s.lastOverspeed ? 1 : 0,
+    s.lastVoltage ?? null,
+    s.lastBattery ?? null,
+    s.lastJam ? 1 : 0,
+    JSON.stringify(s.alertTimes ?? {}),
     new Date().toISOString(),
   );
 }
 
-const REPORT_COLUMNS = 'id, report_timestamp, latitude, longitude, gps_valid, ignition_state, speed_kph';
+const REPORT_COLUMNS = 'id, report_timestamp, latitude, longitude, gps_valid, ignition_state, speed_kph, raw_reason_flags, external_voltage_v, device_battery_level_percent, gps_jammer_detected';
 
 /** First sight of a device: start from its latest report so history is never replayed. */
 async function baseline(db: D1Like, q: string, deviceId: string, trackerId: number): Promise<DeviceProcState> {
@@ -115,6 +143,9 @@ async function baseline(db: D1Like, q: string, deviceId: string, trackerId: numb
   if (last) {
     state.lastT = last.t;
     state.lastIgnition = last.ignition;
+    state.lastVoltage = last.voltage ?? null;
+    state.lastBattery = last.battery ?? null;
+    state.lastJam = last.gpsJammed ?? false;
   }
   if (fix && fix.lat !== null && fix.lng !== null) {
     state.lastGpsT = fix.t;
@@ -134,6 +165,16 @@ function rulesFor(device: DeviceRecord, geofences: Geofence[], companies: Compan
     .map((g) => ({ id: g.id, name: g.name, shape: g.shape, notifyEnter: g.notifyOnEnter, notifyExit: g.notifyOnExit }));
 }
 
+const ALERT_SEVERITY: Record<AlertType, 'low' | 'medium' | 'high'> = {
+  low_battery: 'medium', power_disconnected: 'medium', tampering: 'high', towing: 'high',
+  panic: 'high', collision: 'high', harsh_driving: 'low', parked_motion: 'medium',
+};
+
+/** The alerts an asset raises: its own rules, else the defaults (also for a device with no asset). */
+function alertsEnabledFor(asset: Asset | undefined): Set<AlertType> {
+  return new Set(ALERT_TYPES.filter((type) => asset?.alertRules?.enabled?.[type] ?? DEFAULT_ALERTS_ENABLED[type]));
+}
+
 export async function processAllDevices(db: D1Like): Promise<void> {
   if (!(await ensureFeatureTables(db))) return;
   const { schema } = await getTrackerSchema(db);
@@ -150,7 +191,7 @@ export async function processAllDevices(db: D1Like): Promise<void> {
   ]);
 
   const states = new Map(
-    (await featureAll<StateRow>(db, 'SELECT device_id, last_report_id, last_t, last_gps_t, last_lat, last_lng, last_ignition, last_overspeed FROM fleet_processing_state')).map((r) => [r.device_id, toState(r)]),
+    (await featureAll<StateRow>(db, 'SELECT device_id, last_report_id, last_t, last_gps_t, last_lat, last_lng, last_ignition, last_overspeed, last_voltage, last_battery, last_jam, alert_times FROM fleet_processing_state')).map((r) => [r.device_id, toState(r)]),
   );
   const insideByDevice = new Map<string, Map<string, boolean>>();
   for (const row of await featureAll<{ geofence_id: string; device_id: string; inside: number }>(db, 'SELECT geofence_id, device_id, inside FROM fleet_geofence_state')) {
@@ -194,7 +235,10 @@ export async function processAllDevices(db: D1Like): Promise<void> {
         const reports = rows.map(toReport).filter((r): r is Report => r !== null);
         const lastRowId = Number(rows[rows.length - 1].id);
 
-        const result = processReports(reports, { ...state, lastReportId: Math.max(state.lastReportId, lastRowId) }, insideMap, rules, asset?.speedLimitMps ?? null);
+        const result = processReports(reports, { ...state, lastReportId: Math.max(state.lastReportId, lastRowId) }, insideMap, rules, asset?.speedLimitMps ?? null, {
+          alerts: alertsEnabledFor(asset),
+          lowBatteryPercent: asset?.alertRules?.lowBatteryPercent ?? DEFAULT_LOW_BATTERY_PERCENT,
+        });
 
         const now = new Date().toISOString();
         for (const [geofenceId, inside] of result.inside) {
@@ -228,6 +272,20 @@ export async function processAllDevices(db: D1Like): Promise<void> {
             lng: event.lng ?? undefined,
             createdAt: new Date(event.t).toISOString(),
           };
+          if (isAlertType(event.type)) {
+            await insertAlert(db, `${event.type}:${device.id}:${event.reportId}`, device.id, {
+              deviceId: device.id,
+              type: event.type,
+              assetId: asset?.id,
+              assetName: asset?.name,
+              severity: ALERT_SEVERITY[event.type],
+              title: title,
+              message,
+              lat: event.lat ?? undefined,
+              lng: event.lng ?? undefined,
+              createdAt: new Date(event.t).toISOString(),
+            });
+          }
           for (const user of recipientsFor(event, device, asset, geofence, users, companies, settings)) {
             await insertNotification(db, user.id, `${event.type}:${device.id}:${event.geofenceId ?? ''}:${event.reportId}`, payload);
           }
@@ -257,11 +315,16 @@ export function startDeviceProcessorJob(db: D1Like): void {
   const intervalMs = Math.max(10, Number(process.env.DEVICE_PROCESSING_INTERVAL_SECONDS || 20)) * 1000;
   let busy = false;
   let lastPrune = 0;
+  let lastScheduled = 0;
   const tick = async () => {
     if (busy) return;
     busy = true;
     try {
       await processAllDevices(db);
+      if (Date.now() - lastScheduled > 30 * 60_000) {
+        lastScheduled = Date.now();
+        await runScheduledChecks(db);
+      }
       if (Date.now() - lastPrune > PRUNE_EVERY_MS) {
         lastPrune = Date.now();
         await pruneNotifications(db);

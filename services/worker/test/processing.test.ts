@@ -113,3 +113,44 @@ test('processReports adds up driven distance', () => {
   const r = run(pts, new Map(), []);
   assert.ok(Math.abs(r.distanceM - 900) < 5, String(r.distanceM));
 });
+
+// ---- alerts ----
+import { ALERT_TYPES, type AlertType } from '../src/services/processing';
+const ALL = new Set<AlertType>(ALERT_TYPES);
+const BIT = (n: number) => 2 ** n;
+const runAlerts = (reports: Report[], opts: { alerts?: Set<AlertType>; lowBatteryPercent?: number } = { alerts: ALL }) =>
+  processReports(reports, emptyState(0), new Map(), [], null, opts);
+
+test('alerts: the tracker’s own flags become alerts, once per cool-down', () => {
+  const r = runAlerts([
+    report(T0, north(0), { flags: BIT(16) }),                 // TOWING
+    report(T0 + 60_000, north(10), { flags: BIT(16) }),       // repeated: inside the cool-down
+    report(T0 + 120_000, north(20), { flags: BIT(25) }),      // TAMPER
+    report(T0 + 180_000, north(30), { flags: BIT(4) }),       // PANIC
+    report(T0 + 10 * 60_000, north(40), { flags: BIT(16) }),  // towing again, after the cool-down
+  ]);
+  assert.deepEqual(r.events.map((e) => e.type), ['towing', 'tampering', 'panic', 'towing']);
+});
+
+test('alerts: only the ones an asset has switched on are raised', () => {
+  const r = runAlerts([report(T0, north(0), { flags: BIT(16) | BIT(19) })], { alerts: new Set<AlertType>(['harsh_driving']) });
+  assert.deepEqual(r.events.map((e) => e.type), ['harsh_driving']);
+});
+
+test('alerts: power loss, GPS jamming and low battery are worked out from the reports', () => {
+  const r = runAlerts(
+    [
+      report(T0, north(0), { voltage: 12.4, battery: 60, gpsJammed: false }),
+      report(T0 + 30_000, north(10), { voltage: 0, battery: 45, gpsJammed: true }),
+      report(T0 + 60_000, north(20), { voltage: 0, battery: 18, gpsJammed: true }),
+      report(T0 + 90_000, north(30), { voltage: 12.4, battery: 17, gpsJammed: false }),
+    ],
+    { alerts: ALL, lowBatteryPercent: 20 },
+  );
+  assert.deepEqual(r.events.map((e) => e.type).sort(), ['low_battery', 'power_disconnected', 'tampering']);
+  assert.equal(r.events.find((e) => e.type === 'low_battery')?.detail, 'Battery 18%');
+});
+
+test('alerts: nothing is raised for an asset with none switched on', () => {
+  assert.deepEqual(runAlerts([report(T0, north(0), { flags: BIT(16) })], { alerts: new Set() }).events, []);
+});

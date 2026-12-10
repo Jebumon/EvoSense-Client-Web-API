@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 import type { DeviceRecord } from '../types';
-import type { Asset, AuthUser, UserPermission } from '@evosensefleet/shared';
+import type { Asset, AlertType, AuthUser, UserPermission } from '@evosensefleet/shared';
+import { isAlertType } from '../services/processing';
 import { jsonResponse } from '../utils/response';
 import { getUser } from '../services/sessionService';
 import { hasPermission } from '../services/permissionService';
@@ -311,6 +312,22 @@ export const updateAssetController = async (c: Context) => {
       updated.speedLimitMps = limit;
     }
   }
+  if ('alertRules' in body) {
+    const rules = body.alertRules as { enabled?: Record<string, unknown>; lowBatteryPercent?: unknown } | null;
+    if (!rules || typeof rules !== 'object') return jsonResponse({ error: 'alertRules must be { enabled: { low_battery: true, … }, lowBatteryPercent? }' }, 400);
+    const enabled: Partial<Record<AlertType, boolean>> = { ...(updated.alertRules?.enabled ?? {}) };
+    for (const [type, on] of Object.entries(rules.enabled ?? {})) {
+      if (!isAlertType(type) || typeof on !== 'boolean') return jsonResponse({ error: `Unknown alert or value: ${type}` }, 400);
+      enabled[type] = on;
+    }
+    let lowBatteryPercent = updated.alertRules?.lowBatteryPercent;
+    if ('lowBatteryPercent' in rules) {
+      const percent = Number(rules.lowBatteryPercent);
+      if (!Number.isFinite(percent) || percent < 1 || percent > 99) return jsonResponse({ error: 'The low battery level must be between 1 and 99 percent' }, 400);
+      lowBatteryPercent = Math.round(percent);
+    }
+    updated.alertRules = { enabled, ...(lowBatteryPercent !== undefined ? { lowBatteryPercent } : {}) };
+  }
   let driverName: string | undefined;
   if ('driverId' in body) {
     if (body.driverId === null || body.driverId === '') {
@@ -355,7 +372,7 @@ export const updateAssetController = async (c: Context) => {
 };
 
 /** The asset this user may see (and, with `edit`, change), or an error response. */
-async function visibleAsset(c: Context, edit: boolean): Promise<{ user: AuthUser; db: D1Like; asset: Asset } | Response> {
+export async function visibleAsset(c: Context, edit: boolean): Promise<{ user: AuthUser; db: D1Like; asset: Asset } | Response> {
   const user = getUser(c);
   if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
   const permission: UserPermission = edit ? 'assets.update' : 'assets.view';

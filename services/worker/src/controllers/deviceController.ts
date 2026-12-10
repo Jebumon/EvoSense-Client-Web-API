@@ -3,7 +3,7 @@ import type { DeviceRecord } from '../types';
 import { jsonResponse } from '../utils/response';
 import { getUser } from '../services/sessionService';
 import { hasPermission } from '../services/permissionService';
-import { filterDevicesFor, filterDeviceEventsFor, canAccessCompany, getCompanyScopeForRequest, filterDevicesForList, getCompanyScopeForRequestFromList, isParentUser } from '../services/companyService';
+import { filterDevicesFor, filterDeviceEventsFor, canAccessCompanyFromList, getCompanyScopeForRequest, filterDevicesForList, getCompanyScopeForRequestFromList, isParentUser } from '../services/companyService';
 import { getDeviceById, saveDevice, deleteDevice } from '../repositories/deviceRepository';
 import { getCompanyById } from '../repositories/companyRepository';
 import { getAssetsFromDb, getCompaniesFromDb, getDevicesFromDb, getDeviceFromDb, getDeviceJourneyFromDb } from '../services/dbReadService';
@@ -19,6 +19,7 @@ import type { DeviceTrip } from '../services/tripService';
 import type { D1Like } from '../types';
 import { computeTrips } from '../services/tripService';
 import { setDeviceUnitSystem } from '../services/deviceSettingsService';
+import { deleteAppDevice, findDeviceWithImei, getAppDevice, insertAppDevice, updateAppDevice } from '../services/deviceStoreService';
 import { isUnitSystem, unitSystemFromSpeedUnit } from '../utils/units';
 import { cancelDeviceCommand, listDeviceCommands, queueDeviceCommand, validateCommand } from '../services/deviceCommandService';
 
@@ -192,119 +193,122 @@ export const createDeviceController = async (c: Context) => {
   const user = getUser(c);
   if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
   if (!hasPermission(user, 'devices.create')) return jsonResponse({ error: 'Forbidden: missing devices.create permission' }, 403);
+  const db = c.env?.DB as D1Like | undefined;
+  if (!db) return jsonResponse({ error: 'Creating devices needs the database' }, 503);
 
-  try {
-    const body = await c.req.json<{
-      name?: string;
-      imei?: string;
-      tenantId?: string;
-      settings?: { speedUnit?: string; unitSystem?: string };
-    }>();
+  const body = await c.req
+    .json<{ name?: string; imei?: string; tenantId?: string; settings?: { speedUnit?: string; unitSystem?: string } }>()
+    .catch(() => null);
+  if (!body) return jsonResponse({ error: 'Invalid request body' }, 400);
 
-    if (!body.name?.trim()) return jsonResponse({ error: 'Name is required' }, 400);
-    if (!body.imei || !validateIMEI(body.imei)) return jsonResponse({ error: 'IMEI must be 15 digits' }, 400);
+  const imei = typeof body.imei === 'string' ? body.imei.trim() : '';
+  if (!body.name?.trim()) return jsonResponse({ error: 'Name is required' }, 400);
+  if (!validateIMEI(imei)) return jsonResponse({ error: 'IMEI must be 15 digits' }, 400);
 
-    const unitSystem = isUnitSystem(body.settings?.unitSystem) ? body.settings.unitSystem : unitSystemFromSpeedUnit(body.settings?.speedUnit) ?? 'metric';
-    const speedUnit = unitSystem === 'imperial' ? 'mi/h' : 'km/h';
+  const unitSystem = isUnitSystem(body.settings?.unitSystem) ? body.settings.unitSystem : unitSystemFromSpeedUnit(body.settings?.speedUnit) ?? 'metric';
+  const speedUnit = unitSystem === 'imperial' ? 'mi/h' : 'km/h';
 
-    const targetTenantId = body.tenantId ?? user.tenantId;
-    if (!getCompanyById(targetTenantId)) return jsonResponse({ error: 'Target company not found' }, 404);
-    if (!canAccessCompany(user, targetTenantId)) return jsonResponse({ error: 'Forbidden for target company' }, 403);
+  const targetTenantId = body.tenantId ?? user.tenantId;
+  const companies = await getCompaniesFromDb(db);
+  if (!companies.some((company) => company.id === targetTenantId)) return jsonResponse({ error: 'Target company not found' }, 404);
+  if (!canAccessCompanyFromList(user, targetTenantId, companies)) return jsonResponse({ error: 'Forbidden for target company' }, 403);
 
-    const device: DeviceRecord = {
-      id: `DEV-${Date.now()}`,
-      name: body.name.trim(),
-      tenantId: targetTenantId,
-      status: 'offline',
-      location: 'Unknown',
-      lastSeen: new Date().toISOString(),
-      battery: 0,
-      lastCommunication: new Date().toISOString(),
-      lastGps: 'Unknown',
-      lastReport: new Date().toISOString(),
-      batteryLevel: 0,
-      externalVoltage: 0,
-      signalStrength: 0,
-      gpsSignalStrength: 0,
-      temperature: 0,
-      speed: 0,
-      speedUnit,
-      ignitionStatus: 'off',
-      movementStatus: 'stationary',
-      settings: { speedUnit, unitSystem },
-      unitSystem,
-      createdAt: new Date().toISOString(),
-      imei: body.imei,
-      parameters: {
-        batteryVoltage: 0,
-        batteryCurrent: 0,
-        batteryPercentage: 0,
-        temperature: 0,
-        imei: body.imei,
-        imsi: '',
-        iccid: '',
-        signalStrength: 0,
-        gpsSatellites: 0,
-        firmwareVersion: 'v1.0.0',
-      },
-    };
-
-    saveDevice(device);
-    if (c.env?.DB) await setDeviceUnitSystem(c.env.DB as D1Like, device.id, unitSystem);
-    recordAuditEvent(user, 'create', 'device', device.id, device.tenantId, `${user.name} created device ${device.name}`);
-    await persistStateIfEnabled(c);
-
-    return jsonResponse(device, 201);
-  } catch {
-    return jsonResponse({ error: 'Invalid request body' }, 400);
+  const existing = await findDeviceWithImei(db, imei);
+  if (existing) {
+    return jsonResponse(
+      { error: existing === 'tracker' ? 'A device with this IMEI is already registered (it connected as a tracker). Find it in the Devices list instead of adding it again.' : 'A device with this IMEI already exists.' },
+      409,
+    );
   }
+
+  const now = new Date().toISOString();
+  const device: DeviceRecord = {
+    id: `DEV-${Date.now()}`,
+    name: body.name.trim(),
+    tenantId: targetTenantId,
+    status: 'offline',
+    location: 'Unknown',
+    lastSeen: now,
+    battery: 0,
+    lastCommunication: now,
+    lastGps: 'Unknown',
+    lastReport: now,
+    batteryLevel: 0,
+    externalVoltage: 0,
+    signalStrength: 0,
+    gpsSignalStrength: 0,
+    temperature: 0,
+    speed: 0,
+    speedUnit,
+    unitSystem,
+    ignitionStatus: 'off',
+    movementStatus: 'stationary',
+    settings: { speedUnit, unitSystem },
+    createdAt: now,
+    imei,
+    parameters: { batteryVoltage: 0, batteryCurrent: 0, batteryPercentage: 0, temperature: 0, imei, imsi: '', iccid: '', signalStrength: 0, gpsSatellites: 0, firmwareVersion: 'v1.0.0' },
+  };
+
+  // Written to its own table and read back, so a device that was not really stored is reported instead of
+  // showing up in the audit log but never in the list.
+  if (!(await insertAppDevice(db, device))) {
+    return (await findDeviceWithImei(db, imei))
+      ? jsonResponse({ error: 'A device with this IMEI already exists.' }, 409)
+      : jsonResponse({ error: 'The device could not be saved; is the database reachable and may its user create tables?' }, 503);
+  }
+  await setDeviceUnitSystem(db, device.id, unitSystem);
+  recordAuditEvent(user, 'create', 'device', device.id, device.tenantId, `${user.name} created device ${device.name}`);
+  await persistStateIfEnabled(c);
+
+  return jsonResponse(device, 201);
 };
 
-export const updateDeviceController = async (c: Context) => {
+/** The app-created device behind :id when this user may see it, or an error response. Trackers from the ingestion backend are read-only here. */
+async function editableAppDevice(c: Context, permission: 'devices.update' | 'devices.delete') {
   const user = getUser(c);
   if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
-  if (!hasPermission(user, 'devices.update')) return jsonResponse({ error: 'Forbidden: missing devices.update permission' }, 403);
-
+  if (!hasPermission(user, permission)) return jsonResponse({ error: `Forbidden: missing ${permission} permission` }, 403);
+  const db = c.env?.DB as D1Like | undefined;
+  if (!db) return jsonResponse({ error: 'This needs the database' }, 503);
   const id = c.req.param('id');
   if (!id) return jsonResponse({ error: 'Device ID is required' }, 400);
-  const existing = getDeviceById(id);
-  if (!existing) return jsonResponse({ error: 'Device not found' }, 404);
-  if (!filterDevicesFor(user).includes(existing)) return jsonResponse({ error: 'Forbidden for target device' }, 403);
+  const companies = await getCompaniesFromDb(db);
+  const device = await getDeviceFromDb(db, id);
+  if (!device) return jsonResponse({ error: 'Device not found' }, 404);
+  if (filterDevicesForList(user, undefined, companies, [device]).length === 0) return jsonResponse({ error: 'Forbidden for target device' }, 403);
+  const stored = await getAppDevice(db, id);
+  if (!stored) return jsonResponse({ error: 'This device comes from the tracker backend and cannot be changed here' }, 400);
+  return { user, db, stored };
+}
 
-  try {
-    const body = await c.req.json<Partial<Record<string, unknown>>>();
-    if (body.name !== undefined) existing.name = String(body.name);
-    if (body.status !== undefined) existing.status = String(body.status) as any;
-    if (body.location !== undefined) existing.location = String(body.location);
-    if (body.parameters && typeof body.parameters === 'object') {
-      existing.parameters = { ...existing.parameters, ...(body.parameters as any) };
-    }
+export const updateDeviceController = async (c: Context) => {
+  const scope = await editableAppDevice(c, 'devices.update');
+  if (scope instanceof Response) return scope;
+  const { user, db, stored } = scope;
+  const body = await c.req.json<Partial<Record<string, unknown>>>().catch(() => null);
+  if (!body) return jsonResponse({ error: 'Invalid request body' }, 400);
 
-    saveDevice(existing);
-    recordAuditEvent(user, 'update', 'device', existing.id, existing.tenantId, `${user.name} updated device ${existing.name}`);
-    await persistStateIfEnabled(c);
-
-    return jsonResponse(existing);
-  } catch {
-    return jsonResponse({ error: 'Invalid request body' }, 400);
+  const updated = { ...stored };
+  if (body.name !== undefined) {
+    const name = String(body.name).trim();
+    if (!name) return jsonResponse({ error: 'Name is required' }, 400);
+    updated.name = name;
   }
+  if (body.status !== undefined) updated.status = String(body.status) as DeviceRecord['status'];
+  if (body.location !== undefined) updated.location = String(body.location);
+  if (body.parameters && typeof body.parameters === 'object') updated.parameters = { ...updated.parameters, ...(body.parameters as object) } as DeviceRecord['parameters'];
+
+  if (!(await updateAppDevice(db, updated))) return jsonResponse({ error: 'The device could not be saved' }, 503);
+  recordAuditEvent(user, 'update', 'device', updated.id, updated.tenantId, `${user.name} updated device ${updated.name}`);
+  return jsonResponse((await getDeviceFromDb(db, updated.id)) ?? updated);
 };
 
 export const deleteDeviceController = async (c: Context) => {
-  const user = getUser(c);
-  if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
-  if (!hasPermission(user, 'devices.delete')) return jsonResponse({ error: 'Forbidden: missing devices.delete permission' }, 403);
-
-  const id = c.req.param('id');
-  if (!id) return jsonResponse({ error: 'Device ID is required' }, 400);
-  const existing = getDeviceById(id);
-  if (!existing) return jsonResponse({ error: 'Device not found' }, 404);
-  if (!getCompanyScopeForRequest(user).has(existing.tenantId)) return jsonResponse({ error: 'Forbidden for target device' }, 403);
-
-  deleteDevice(existing.id);
-  recordAuditEvent(user, 'delete', 'device', existing.id, existing.tenantId, `${user.name} deleted device ${existing.name}`);
-  await persistStateIfEnabled(c);
-
+  const scope = await editableAppDevice(c, 'devices.delete');
+  if (scope instanceof Response) return scope;
+  const { user, db, stored } = scope;
+  if (!(await deleteAppDevice(db, stored.id))) return jsonResponse({ error: 'The database did not delete this device' }, 500);
+  recordAuditEvent(user, 'delete', 'device', stored.id, stored.tenantId, `${user.name} deleted device ${stored.name}`);
   return jsonResponse({ ok: true });
 };
 

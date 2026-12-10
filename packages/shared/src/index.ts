@@ -176,6 +176,7 @@ export type Asset = {
   odometerM?: number;
   /** Speed limit in metres per second; going over it can notify (see overspeed). */
   speedLimitMps?: number;
+  alertRules?: AssetAlertRules;
 };
 
 export type CreateAssetInput = {
@@ -228,6 +229,12 @@ export type DeviceJourneyEvent = {
 export type FleetAlert = {
   id: string;
   deviceId: string;
+  /** Set for alerts raised from tracker reports (see AlertType). */
+  type?: string;
+  assetId?: string;
+  assetName?: string;
+  lat?: number;
+  lng?: number;
   severity: 'low' | 'medium' | 'high';
   title: string;
   message: string;
@@ -293,7 +300,25 @@ export type GeofenceInput = {
   active?: boolean;
 };
 
-export type NotificationEventType = 'geofence_enter' | 'geofence_exit' | 'ignition_on' | 'ignition_off' | 'overspeed';
+/** Alarms a device raises (or that are worked out from its reports); each asset chooses which ones it raises. */
+export type AlertType = 'low_battery' | 'power_disconnected' | 'tampering' | 'towing' | 'panic' | 'collision' | 'harsh_driving' | 'parked_motion';
+
+export type NotificationEventType =
+  | 'geofence_enter'
+  | 'geofence_exit'
+  | 'ignition_on'
+  | 'ignition_off'
+  | 'overspeed'
+  | AlertType
+  | 'maintenance_due'
+  | 'plan_expiring';
+
+/** Which alerts an asset raises, set on the asset page. Types left out use their default. */
+export type AssetAlertRules = {
+  enabled: Partial<Record<AlertType, boolean>>;
+  /** Percent; the device battery crossing below it raises low_battery (default 20). */
+  lowBatteryPercent?: number;
+};
 
 /** What a user is notified about for one asset (geofence events are on until switched off). */
 export type AssetNotificationSettings = {
@@ -316,4 +341,297 @@ export type FleetNotification = {
   lng?: number;
   createdAt: string;
   readAt: string | null;
+};
+
+export type MaintenanceKind = 'service' | 'oil_change' | 'tyres' | 'brakes' | 'battery' | 'inspection' | 'insurance' | 'registration' | 'other';
+
+/** unscheduled: no due date or distance set; due_soon: within 14 days or 1,000 km; overdue: past either. */
+export type MaintenanceStatus = 'ok' | 'due_soon' | 'overdue' | 'unscheduled';
+
+export type MaintenanceLogEntry = {
+  /** YYYY-MM-DD */
+  date: string;
+  odometerM?: number;
+  cost?: number;
+  notes?: string;
+};
+
+/**
+ * One thing to keep up with on an asset (a service, an oil change, an inspection…). Dates are YYYY-MM-DD;
+ * distances are metres (shown in km or miles by the asset's unit choice).
+ */
+export type MaintenanceRecord = {
+  id: string;
+  assetId: string;
+  tenantId: string;
+  kind: MaintenanceKind;
+  name: string;
+  lastDate?: string;
+  lastOdometerM?: number;
+  /** Repeat every N days / metres: "mark done" works out the next due from these. */
+  intervalDays?: number;
+  intervalM?: number;
+  nextDueDate?: string;
+  nextDueOdometerM?: number;
+  notes?: string;
+  history: MaintenanceLogEntry[];
+  createdAt: string;
+  updatedAt: string;
+  /** Read-only, worked out when listed. */
+  status?: MaintenanceStatus;
+  daysLeft?: number;
+  metersLeft?: number;
+};
+
+export type MaintenanceInput = {
+  kind?: MaintenanceKind;
+  name?: string;
+  lastDate?: string | null;
+  lastOdometerM?: number | null;
+  intervalDays?: number | null;
+  intervalM?: number | null;
+  nextDueDate?: string | null;
+  nextDueOdometerM?: number | null;
+  notes?: string;
+};
+
+export type PlanStatus = 'no_plan' | 'active' | 'expiring' | 'expired';
+
+/** A plan HQ offers: how long it adds and what it costs. */
+export type PlanCatalogItem = {
+  id: string;
+  name: string;
+  months: number;
+  price: number;
+  currency: string;
+  description?: string;
+  active: boolean;
+};
+
+/** A device's platform validity. Dates are YYYY-MM-DD; the device is valid up to and including expiresAt. */
+export type DevicePlan = {
+  deviceId: string;
+  tenantId: string;
+  planName: string;
+  startedAt: string;
+  expiresAt: string;
+  updatedAt: string;
+};
+
+export type DevicePlanSummary = {
+  deviceId: string;
+  deviceName: string;
+  imei?: string;
+  tenantId: string;
+  assetName?: string;
+  plan: DevicePlan | null;
+  status: PlanStatus;
+  /** Days until expiry (negative once expired). */
+  daysLeft?: number;
+};
+
+export type PlanOrderStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
+/** A request to add validity to a device. HQ approves it (recording how it was paid) and the expiry moves. */
+export type PlanOrder = {
+  id: string;
+  deviceId: string;
+  deviceName: string;
+  tenantId: string;
+  planId: string;
+  planName: string;
+  months: number;
+  price: number;
+  currency: string;
+  status: PlanOrderStatus;
+  requestedBy: { id: string; name: string };
+  requestedAt: string;
+  decidedBy?: { id: string; name: string };
+  decidedAt?: string;
+  paymentRef?: string;
+  note?: string;
+  /** The expiry the device got when the order was approved. */
+  newExpiresAt?: string;
+};
+
+/** Trip and alert totals for one device or asset over a period. Distances in metres, speeds in km/h, times in seconds. */
+export type InsightTotals = {
+  trips: number;
+  distanceM: number;
+  drivingSeconds: number;
+  idleSeconds: number;
+  maxSpeedKph: number;
+  alerts: number;
+};
+
+export type DeviceInsightRow = InsightTotals & {
+  deviceId: string;
+  name: string;
+  imei?: string;
+  companyId: string;
+  companyName: string;
+  assetName?: string;
+  status: string;
+  lastSeen?: string;
+  batteryPercent?: number;
+  avgSpeedKph: number;
+  planName?: string;
+  planExpiresAt?: string;
+  planStatus: PlanStatus;
+  planDaysLeft?: number;
+};
+
+export type AssetInsightRow = InsightTotals & {
+  assetId: string;
+  name: string;
+  type: string;
+  status: string;
+  companyId: string;
+  companyName: string;
+  deviceName?: string;
+  driverName?: string;
+  /** Vehicles only. */
+  odometerM?: number;
+  maintenanceOverdue: number;
+  maintenanceDueSoon: number;
+  /** Earliest thing coming due, e.g. "Oil change · 2026-12-20". */
+  nextMaintenance?: string;
+  unitSystem: UnitSystem;
+};
+
+export type CompanyInsightRow = {
+  companyId: string;
+  companyName: string;
+  devices: number;
+  online: number;
+  assets: number;
+  trips: number;
+  distanceM: number;
+  alerts: number;
+};
+
+export type InsightReport = {
+  generatedAt: string;
+  from: string;
+  to: string;
+  companyId: string;
+  companyName: string;
+  /** Trips are only kept from this time (older ones were never synced); the period may start before it. */
+  tripDataFrom?: string;
+  company: {
+    devices: number;
+    online: number;
+    offline: number;
+    assets: number;
+    vehicles: number;
+    trips: number;
+    distanceM: number;
+    drivingSeconds: number;
+    idleSeconds: number;
+    alerts: number;
+    alertsByType: Record<string, number>;
+    maintenanceOverdue: number;
+    maintenanceDueSoon: number;
+    plansExpiring: number;
+    plansExpired: number;
+    devicesWithoutPlan: number;
+    byCompany: CompanyInsightRow[];
+  };
+  devices: DeviceInsightRow[];
+  assets: AssetInsightRow[];
+};
+
+export type CommHealth = 'good' | 'fair' | 'poor' | 'silent';
+
+/**
+ * How well a device communicated over a period. Times are seconds. Signal is the tracker's GSM signal value
+ * (0 to 31, higher is better; dBm = -113 + 2 x value). First fix is estimated: after a silence of more than
+ * 10 minutes, how long until the next report with a GPS fix.
+ */
+export type CommunicationStats = {
+  reports: number;
+  reportsPerDay: number;
+  gpsFixPercent: number;
+  /** Share of reports the tracker had stored and sent later (these are left out of latency). */
+  storedPercent: number;
+  avgLatencySeconds?: number;
+  maxLatencySeconds?: number;
+  avgSignal?: number;
+  minSignal?: number;
+  poorSignalPercent?: number;
+  avgSatellites?: number;
+  minSatellites?: number;
+  /** Share of reports with fewer than 4 satellites in use. */
+  lowSatellitePercent?: number;
+  /** Wake-ups measured: from the device's own report when it sends one, else worked out from the reports. */
+  firstFixStarts: number;
+  firstFixSource?: 'device' | 'estimated';
+  /** Satellites in view, HDOP, position error and fix availability, from the protocol's GNSS module when the device sends it. */
+  avgSatellitesInView?: number;
+  minSatellitesInView?: number;
+  avgHdop?: number;
+  avgPositionErrorM?: number;
+  avgFixAvailabilityPercent?: number;
+  firstFixAvgSeconds?: number;
+  firstFixMaxSeconds?: number;
+  firstFixSuccessPercent?: number;
+  longestGapSeconds?: number;
+  /** Silences longer than 30 minutes, and their total length. */
+  gaps: number;
+  silentSeconds: number;
+  roamingPercent: number;
+  jammingReports: number;
+  reboots: number;
+  minBatteryPercent?: number;
+  health: CommHealth;
+};
+
+export type CommunicationDeviceRow = CommunicationStats & {
+  deviceId: string;
+  name: string;
+  imei?: string;
+  companyId: string;
+  companyName: string;
+  assetName?: string;
+  status: string;
+  lastSeen?: string;
+};
+
+export type CommunicationAssetRow = CommunicationStats & {
+  assetId: string;
+  name: string;
+  type: string;
+  companyId: string;
+  companyName: string;
+  deviceName?: string;
+};
+
+export type CommunicationReport = {
+  generatedAt: string;
+  from: string;
+  to: string;
+  companyId: string;
+  companyName: string;
+  /** False when the database could not answer the time-window queries (older MySQL): gaps and first fix are then missing. */
+  windowQueries: boolean;
+  /** Where first-fix numbers came from across the devices. */
+  firstFixSource: 'device' | 'estimated' | 'mixed' | 'none';
+  company: {
+    devices: number;
+    reporting: number;
+    silent: number;
+    reports: number;
+    gpsFixPercent: number;
+    avgLatencySeconds?: number;
+    avgSignal?: number;
+    avgSatellites?: number;
+    firstFixAvgSeconds?: number;
+    longestGapSeconds?: number;
+    good: number;
+    fair: number;
+    poor: number;
+    byCompany: Array<{ companyId: string; companyName: string; devices: number; silent: number; reports: number; gpsFixPercent: number; avgLatencySeconds?: number; avgSignal?: number; poor: number }>;
+  };
+  devices: CommunicationDeviceRow[];
+  assets: CommunicationAssetRow[];
 };

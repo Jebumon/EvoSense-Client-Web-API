@@ -1,5 +1,6 @@
 import { haversineMeters, isValidLatLng, nextInsideState, type GeofenceShape } from '../utils/geo';
 import { kphToMps } from '../utils/units';
+import { decodeReasons } from './deviceEventService';
 
 /**
  * The pure core of device processing: takes new tracker reports in arrival order and works out
@@ -7,9 +8,56 @@ import { kphToMps } from '../utils/units';
  * No database access here, so it can be tested with plain data.
  */
 
-export type NotificationEventType = 'geofence_enter' | 'geofence_exit' | 'ignition_on' | 'ignition_off' | 'overspeed';
+export type AlertType = 'low_battery' | 'power_disconnected' | 'tampering' | 'towing' | 'panic' | 'collision' | 'harsh_driving' | 'parked_motion';
 
-export const NOTIFICATION_EVENT_TYPES: NotificationEventType[] = ['geofence_enter', 'geofence_exit', 'ignition_on', 'ignition_off', 'overspeed'];
+export type NotificationEventType =
+  | 'geofence_enter'
+  | 'geofence_exit'
+  | 'ignition_on'
+  | 'ignition_off'
+  | 'overspeed'
+  | AlertType
+  | 'maintenance_due'
+  | 'plan_expiring';
+
+export const ALERT_TYPES: AlertType[] = ['low_battery', 'power_disconnected', 'tampering', 'towing', 'panic', 'collision', 'harsh_driving', 'parked_motion'];
+
+export const NOTIFICATION_EVENT_TYPES: NotificationEventType[] = [
+  'geofence_enter', 'geofence_exit', 'ignition_on', 'ignition_off', 'overspeed',
+  ...ALERT_TYPES,
+  'maintenance_due', 'plan_expiring',
+];
+
+/** Alerts an asset raises unless its rules say otherwise: the safety ones. */
+export const DEFAULT_ALERTS_ENABLED: Record<AlertType, boolean> = {
+  low_battery: true, power_disconnected: true, tampering: true, towing: true, panic: true, collision: true,
+  harsh_driving: false, parked_motion: false,
+};
+
+export const DEFAULT_LOW_BATTERY_PERCENT = 20;
+
+export const isAlertType = (type: string): type is AlertType => (ALERT_TYPES as string[]).includes(type);
+
+/** How the tracker's own reason codes (see deviceEventService) map to alert types. */
+const ALERT_FOR_REASON: Record<string, AlertType> = {
+  PANIC_SWITCH_ACTIVATED: 'panic',
+  TOWING: 'towing',
+  COLLISION_ALARM: 'collision',
+  ROLL_OVER: 'collision',
+  TAMPER: 'tampering',
+  UNAUTHORISED_DRIVER_ALARM: 'tampering',
+  ACCEL_THRESHOLD_MAX: 'harsh_driving',
+  CORNERING_THRESHOLD_MAX: 'harsh_driving',
+  DECEL_THRESHOLD_MAX: 'harsh_driving',
+  MOTION_DETECTED_WHILST_PARKED: 'parked_motion',
+  LOW_BATTERY: 'low_battery',
+};
+
+/** The same alert is not raised again within this long (a tracker repeats a flag on several reports). */
+const COOLDOWN_MS: Record<AlertType, number> = {
+  low_battery: 6 * 3_600_000, power_disconnected: 10 * 60_000, tampering: 5 * 60_000, towing: 5 * 60_000,
+  panic: 2 * 60_000, collision: 5 * 60_000, harsh_driving: 2 * 60_000, parked_motion: 5 * 60_000,
+};
 
 export type Report = {
   id: number;
@@ -20,6 +68,13 @@ export type Report = {
   gpsValid: boolean;
   ignition: boolean;
   speedKph: number | null;
+  /** The tracker's reason-for-report bit mask. */
+  flags?: number;
+  /** External (vehicle) voltage. */
+  voltage?: number | null;
+  /** Device battery percent. */
+  battery?: number | null;
+  gpsJammed?: boolean;
 };
 
 export type DeviceProcState = {
@@ -32,6 +87,11 @@ export type DeviceProcState = {
   lastLng: number | null;
   lastIgnition: boolean | null;
   lastOverspeed: boolean;
+  lastVoltage?: number | null;
+  lastBattery?: number | null;
+  lastJam?: boolean;
+  /** When each alert type was last raised (ms), for the cool-down. */
+  alertTimes?: Partial<Record<AlertType, number>>;
 };
 
 export type GeofenceRule = {
@@ -51,6 +111,8 @@ export type ProcEvent = {
   speedKph: number | null;
   geofenceId?: string;
   geofenceName?: string;
+  /** Extra words for the message (e.g. the battery level). */
+  detail?: string;
 };
 
 export type ProcResult = {
@@ -69,6 +131,10 @@ export const emptyState = (lastReportId: number): DeviceProcState => ({
   lastLng: null,
   lastIgnition: null,
   lastOverspeed: false,
+  lastVoltage: null,
+  lastBattery: null,
+  lastJam: false,
+  alertTimes: {},
 });
 
 const MAX_GAP_MS = 10 * 60_000;
@@ -106,8 +172,11 @@ export function processReports(
   insideBefore: Map<string, boolean>,
   rules: GeofenceRule[],
   speedLimitMps: number | null,
+  options: { alerts?: ReadonlySet<AlertType>; lowBatteryPercent?: number } = {},
 ): ProcResult {
-  const state: DeviceProcState = { ...before };
+  const alerts = options.alerts ?? new Set<AlertType>();
+  const lowBattery = options.lowBatteryPercent ?? DEFAULT_LOW_BATTERY_PERCENT;
+  const state: DeviceProcState = { ...before, alertTimes: { ...(before.alertTimes ?? {}) } };
   const inside = new Map(insideBefore);
   const events: ProcEvent[] = [];
   let distanceM = 0;
@@ -130,6 +199,29 @@ export function processReports(
       const over = state.lastOverspeed ? mps > speedLimitMps * 0.95 : mps > speedLimitMps;
       if (over && !state.lastOverspeed) events.push({ ...at, type: 'overspeed' });
       state.lastOverspeed = over;
+    }
+
+    // Alarms: the tracker's own flags, plus power loss, battery and GPS jamming worked out from the reports.
+    const raise = (type: AlertType, detail?: string) => {
+      if (!alerts.has(type)) return;
+      const last = state.alertTimes?.[type];
+      if (last !== undefined && r.t - last < COOLDOWN_MS[type]) return;
+      state.alertTimes = { ...state.alertTimes, [type]: r.t };
+      events.push({ ...at, type, ...(detail ? { detail } : {}) });
+    };
+    for (const reason of decodeReasons(r.flags ?? 0)) {
+      const type = ALERT_FOR_REASON[reason.code];
+      if (type) raise(type, reason.label);
+    }
+    if (r.gpsJammed && state.lastJam === false) raise('tampering', 'GPS jamming detected');
+    if (r.gpsJammed !== undefined) state.lastJam = r.gpsJammed;
+    if (r.voltage !== undefined && r.voltage !== null) {
+      if (state.lastVoltage !== null && state.lastVoltage !== undefined && state.lastVoltage > 0.5 && r.voltage <= 0.5) raise('power_disconnected', 'External power disconnected');
+      state.lastVoltage = r.voltage;
+    }
+    if (r.battery !== undefined && r.battery !== null) {
+      if (state.lastBattery !== null && state.lastBattery !== undefined && state.lastBattery > lowBattery && r.battery <= lowBattery) raise('low_battery', `Battery ${Math.round(r.battery)}%`);
+      state.lastBattery = r.battery;
     }
 
     if (!hasFix(r)) continue;

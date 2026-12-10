@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { getDevicesController, getDeviceController, createDeviceController, updateDeviceController, deleteDeviceController, getDeviceEventsController, getDeviceTripsController, getDeviceActivityController, getDeviceReportsController, getDeviceCommandsController, createDeviceCommandController, cancelDeviceCommandController, assignDeviceCompanyController, updateDeviceSettingsController } from '../controllers/deviceController';
 import { requireRole } from '../middleware/auth';
+import { createOrderController, setDevicePlanController } from '../controllers/planController';
 
 const devicesApp = new Hono();
 
@@ -15,6 +16,8 @@ devicesApp.post('/:id/commands', requireRole(['admin', 'manager', 'operator', 'v
 devicesApp.post('/:id/commands/:commandId/cancel', requireRole(['admin', 'manager', 'operator', 'viewer']), cancelDeviceCommandController);
 devicesApp.post('/:id/assign', requireRole(['admin', 'manager', 'operator', 'viewer']), assignDeviceCompanyController);
 devicesApp.post('/', requireRole(['admin', 'manager', 'operator', 'viewer']), createDeviceController);
+devicesApp.put('/:id/plan', requireRole(['admin', 'manager', 'operator', 'viewer']), setDevicePlanController);
+devicesApp.post('/:id/plan/orders', requireRole(['admin', 'manager', 'operator', 'viewer']), createOrderController);
 devicesApp.put('/:id/settings', requireRole(['admin', 'manager', 'operator', 'viewer']), updateDeviceSettingsController);
 devicesApp.put('/:id', requireRole(['admin', 'manager', 'operator', 'viewer']), updateDeviceController);
 devicesApp.delete('/:id', requireRole(['admin', 'manager', 'operator', 'viewer']), deleteDeviceController);

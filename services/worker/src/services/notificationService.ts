@@ -1,9 +1,9 @@
-import type { Asset, Company, FleetNotification, Geofence } from '@evosensefleet/shared';
+import type { Asset, Company, FleetAlert, FleetNotification, Geofence } from '@evosensefleet/shared';
 import type { D1Like, DeviceRecord } from '../types';
 import { ensureFeatureTables, featureAll, featureFirst, featureRun, parseJson } from './featureStore';
 import { getDescendantCompanyIdsFromList } from './companyService';
 import { geofenceVisibleTo } from './geofenceService';
-import { NOTIFICATION_EVENT_TYPES, type NotificationEventType, type ProcEvent } from './processing';
+import { DEFAULT_ALERTS_ENABLED, NOTIFICATION_EVENT_TYPES, type NotificationEventType, type ProcEvent } from './processing';
 
 /**
  * In-app notifications (`fleet_notifications`) and each user's per-asset choice of which events to be told
@@ -19,6 +19,10 @@ export const DEFAULT_EVENT_TOGGLES: EventToggles = {
   ignition_on: false,
   ignition_off: false,
   overspeed: false,
+  // The safety alerts are on; chatty ones (harsh driving, vibration while parked) are off.
+  ...DEFAULT_ALERTS_ENABLED,
+  maintenance_due: true,
+  plan_expiring: true,
 };
 
 /** Notifications are kept this long. */
@@ -92,12 +96,21 @@ export function recipientsFor(
   });
 }
 
-const EVENT_PHRASE: Record<NotificationEventType, string> = {
-  geofence_enter: 'entered',
-  geofence_exit: 'left',
+const EVENT_PHRASE: Partial<Record<NotificationEventType, string>> = {
   ignition_on: 'ignition turned on',
   ignition_off: 'ignition turned off',
   overspeed: 'is over the speed limit',
+};
+
+const ALERT_TITLE: Record<string, string> = {
+  low_battery: 'low battery',
+  power_disconnected: 'external power disconnected',
+  tampering: 'tampering detected',
+  towing: 'towing detected',
+  panic: 'panic button pressed',
+  collision: 'collision detected',
+  harsh_driving: 'harsh driving',
+  parked_motion: 'movement while parked',
 };
 
 export function describeEvent(event: ProcEvent, label: string): { title: string; message: string } {
@@ -112,6 +125,8 @@ export function describeEvent(event: ProcEvent, label: string): { title: string;
       return { title: `${label}: ignition off`, message: `${label} ${EVENT_PHRASE.ignition_off}.` };
     case 'overspeed':
       return { title: `${label} is speeding`, message: `${label} ${EVENT_PHRASE.overspeed}.` };
+    default:
+      return { title: `${label}: ${ALERT_TITLE[event.type] ?? event.type}`, message: `${label}: ${ALERT_TITLE[event.type] ?? event.type}${event.detail ? ` (${event.detail})` : ''}.` };
   }
 }
 
@@ -170,4 +185,28 @@ export async function markRead(db: D1Like, userId: string, ids: string[] | 'all'
 export async function pruneNotifications(db: D1Like): Promise<void> {
   const cutoff = new Date(Date.now() - KEEP_DAYS * 86_400_000).toISOString();
   await featureRun(db, 'DELETE FROM fleet_notifications WHERE created_at < ?', cutoff);
+  await featureRun(db, 'DELETE FROM fleet_alerts WHERE created_at < ?', new Date(Date.now() - 180 * 86_400_000).toISOString());
+}
+
+/** Stores an alert for the Alerts page (once per dedupe key). */
+export async function insertAlert(db: D1Like, dedupeKey: string, deviceId: string, alert: Omit<FleetAlert, 'id'>): Promise<void> {
+  await featureRun(
+    db,
+    'INSERT IGNORE INTO fleet_alerts (dedupe_key, device_id, payload, created_at) VALUES (?, ?, ?, ?)',
+    dedupeKey.slice(0, 190),
+    deviceId,
+    JSON.stringify(alert),
+    alert.createdAt,
+  );
+}
+
+export async function listFleetAlerts(db: D1Like, limit = 500): Promise<FleetAlert[]> {
+  if (!(await ensureFeatureTables(db))) return [];
+  const rows = await featureAll<{ id: number | string; payload: string }>(db, `SELECT id, payload FROM fleet_alerts ORDER BY id DESC LIMIT ${Math.max(1, Math.min(limit, 2000))}`);
+  return rows
+    .map((row) => {
+      const payload = parseJson<Omit<FleetAlert, 'id'> | null>(row.payload, null);
+      return payload ? ({ ...payload, id: `fa-${row.id}` } as FleetAlert) : null;
+    })
+    .filter((a): a is FleetAlert => a !== null);
 }
