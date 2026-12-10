@@ -23,7 +23,7 @@ let deviceCache: { key: string; value: DeviceRecord[]; at: number } | null = nul
 type SchemaInfo = { schema: string | null; isCurrentDatabase: boolean };
 let schemaCache: { value: SchemaInfo; at: number } | null = null;
 
-type TrackerDeviceRow = {
+export type TrackerDeviceRow = {
   id: number | string;
   device_uid: string | null;
   imei: string | null;
@@ -132,7 +132,23 @@ function mapStatus(row: TrackerDeviceRow, lastContact: string | undefined): Devi
   return Date.now() - new Date(lastContact).getTime() <= ONLINE_WINDOW_MS ? 'online' : 'offline';
 }
 
-function mapDevice(
+/** Ingestion status for a tracker it has just auto-onboarded and nobody has assigned yet. */
+export const UNASSIGNED_TRACKER_STATUS = 'ON-STOCK';
+/** Status a tracker gets once it is assigned to a customer company. */
+export const ASSIGNED_TRACKER_STATUS = 'ACTIVE';
+
+/**
+ * A tracker is unassigned while it is still in stock with the parent company: status ON-STOCK and
+ * owned by the parent company (customer_id empty, the parent company, or no company this app knows).
+ * On an older ingestion ENUM the backend cannot write ON-STOCK and falls back to ACTIVE, so those
+ * trackers show as the parent company's, not as unassigned.
+ */
+export function isUnassignedTracker(status: string | null | undefined, tenantId: string): boolean {
+  return (status || '').trim().toUpperCase() === UNASSIGNED_TRACKER_STATUS && tenantId === PARENT_COMPANY_ID;
+}
+
+/** Exported for tests. */
+export function mapDevice(
   row: TrackerDeviceRow,
   latest: TelemetryRow | undefined,
   latestGps: TelemetryRow | undefined,
@@ -147,6 +163,8 @@ function mapDevice(
   const customer = (row.customer_id || '').trim();
   const label = [row.manufacturer, row.device_model].filter(Boolean).join(' ').trim();
   const identifier = row.imei || row.device_uid || row.serial_number || String(row.id);
+  // Devices belong to the parent company unless customer_id names a known company.
+  const tenantId = customer && companyIds.has(customer) ? customer : PARENT_COMPANY_ID;
 
   return {
     id: `${TRACKER_DEVICE_ID_PREFIX}${row.id}`,
@@ -159,9 +177,10 @@ function mapDevice(
     firmwareVersion: row.firmware_version ?? undefined,
     model: row.device_model ?? undefined,
     manufacturer: row.manufacturer ?? undefined,
-    // Devices belong to the parent company unless customer_id names a known company.
-    tenantId: customer && companyIds.has(customer) ? customer : PARENT_COMPANY_ID,
+    tenantId,
     status: mapStatus(row, lastCommunication),
+    trackerStatus: row.status ?? undefined,
+    unassigned: isUnassignedTracker(row.status, tenantId),
     location: gps ? `${toNumber(gps.latitude)}, ${toNumber(gps.longitude)}` : '',
     lastSeen: lastCommunication ?? toIso(row.registered_at) ?? '',
     lastCommunication,
@@ -195,6 +214,39 @@ export async function getTrackerDevices(db: D1Like, companyIds: Set<string>): Pr
   const value = await readTrackerDevices(db, q, companyIds);
   deviceCache = { key: cacheKey, value, at: Date.now() };
   return value;
+}
+
+/** Drops the short-lived device list cache, so the next read sees a change made here. */
+export function clearTrackerDeviceCache(): void {
+  deviceCache = null;
+}
+
+/**
+ * Assigns a tracker to a company: sets the ingestion `devices.customer_id` and status ACTIVE.
+ * Returns 'not-tracker' when the device has no row in the ingestion table, 'unavailable' when that
+ * table can't be reached, 'ok' when the row was updated.
+ */
+export async function assignTrackerToCompany(
+  db: D1Like,
+  device: DeviceRecord,
+  companyId: string,
+): Promise<'ok' | 'not-tracker' | 'unavailable'> {
+  const { schema } = await getTrackerSchema(db);
+  if (!schema) return 'unavailable';
+  const q = `\`${schema}\``;
+  const numericId = await resolveTrackerId(db, q, device);
+  if (!numericId) return 'not-tracker';
+  try {
+    const result = (await db
+      .prepare(`UPDATE ${q}.devices SET customer_id = ?, status = ? WHERE id = ?`)
+      .bind(companyId, ASSIGNED_TRACKER_STATUS, Number(numericId))
+      .run()) as { affectedRows?: number } | null;
+    clearTrackerDeviceCache();
+    return result && typeof result.affectedRows === 'number' && result.affectedRows === 0 ? 'not-tracker' : 'ok';
+  } catch (err) {
+    console.error('[tracker-devices] assign failed:', err instanceof Error ? err.message : err);
+    return 'unavailable';
+  }
 }
 
 async function readTrackerDevices(db: D1Like, q: string, companyIds: Set<string>): Promise<DeviceRecord[]> {
@@ -244,7 +296,8 @@ export function mergeTrackerDevices(appDevices: DeviceRecord[], trackerDevices: 
     if (!live) return device;
     usedImeis.add(live.imei as string);
     const { id: _id, name: _name, tenantId: _tenant, createdAt: _created, settings: _settings, ...telemetry } = live;
-    return { ...device, ...telemetry };
+    // The app device keeps its own company, so it is only unassigned if that is the parent company too.
+    return { ...device, ...telemetry, unassigned: !!live.unassigned && device.tenantId === PARENT_COMPANY_ID };
   });
 
   for (const device of trackerDevices) {

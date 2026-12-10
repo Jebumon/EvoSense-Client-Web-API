@@ -1,4 +1,5 @@
 import type { Context } from 'hono';
+import type { DeviceRecord } from '../types';
 import type { Asset, AuthUser, UserPermission } from '@evosensefleet/shared';
 import { jsonResponse } from '../utils/response';
 import { getUser } from '../services/sessionService';
@@ -6,6 +7,7 @@ import { hasPermission } from '../services/permissionService';
 import { isRelationalPersistenceEnabled } from '../services/stateService';
 import {
   canAccessCompany,
+  isParentUser,
   filterAlertsFor,
   filterAssetsFor,
   filterDevicesFor,
@@ -21,7 +23,10 @@ import {
 import { getCompaniesFromDb, getDevicesFromDb, getDriversFromDb, getAssetsFromDb, getAlertsFromDb, getEventsFromDb } from '../services/dbReadService';
 import { getCompanyById } from '../repositories/companyRepository';
 import { persistStateIfEnabled } from '../services/persistenceService';
-import { saveAsset } from '../repositories/deviceRepository';
+import { saveAsset, getAssetById, deleteAsset } from '../repositories/deviceRepository';
+import { attachAssetsToDevices, checkAssetDeviceLink, enrichAssetsWithDevices } from '../services/assetDeviceService';
+import { recordAuditEvent } from '../services/auditService';
+import type { D1Like } from '../types';
 
 type ScopedRequest = { user: AuthUser; companyId?: string } | { error: Response };
 
@@ -83,10 +88,59 @@ export const getAssetsController = async (c: Context) => {
   if (isRelationalPersistenceEnabled() && c.env?.DB) {
     const companies = await getCompaniesFromDb(c.env.DB);
     const assets = await getAssetsFromDb(c.env.DB);
-    return jsonResponse(filterAssetsForList(scope.user, scope.companyId ?? undefined, companies, assets));
+    const visible = filterAssetsForList(scope.user, scope.companyId ?? undefined, companies, assets);
+    // Each asset carries its linked device's data (the same record the Devices page shows).
+    const devices = visible.some((a) => a.deviceId) ? await getDevicesFromDb(c.env.DB) : [];
+    return jsonResponse(enrichAssetsWithDevices(visible, devices));
   }
 
   return jsonResponse(filterAssetsFor(scope.user, scope.companyId));
+};
+
+/**
+ * PUT /api/assets/:id/device { deviceId: string | null } — links a device (of the asset's company; any company for parent users) to
+ * the asset, or removes the link (null). Needs assets.update. A device serves one asset at a time.
+ */
+export const setAssetDeviceController = async (c: Context) => {
+  const user = getUser(c);
+  if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
+  if (!hasPermission(user, 'assets.update')) return jsonResponse({ error: 'Forbidden: missing assets.update permission' }, 403);
+  const db = c.env?.DB as D1Like | undefined;
+  if (!db) return jsonResponse({ error: 'Linking devices needs the database' }, 503);
+
+  const id = c.req.param('id');
+  const body = await c.req.json<{ deviceId?: unknown }>().catch(() => null);
+  if (!body || !('deviceId' in body) || (body.deviceId !== null && typeof body.deviceId !== 'string')) {
+    return jsonResponse({ error: 'deviceId must be a device id, or null to remove the link' }, 400);
+  }
+  const deviceId = body.deviceId === null ? null : body.deviceId.trim();
+  if (deviceId === '') return jsonResponse({ error: 'deviceId must be a device id, or null to remove the link' }, 400);
+
+  const companies = await getCompaniesFromDb(db);
+  const allAssets = await getAssetsFromDb(db);
+  const asset = filterAssetsForList(user, undefined, companies, allAssets).find((a) => a.id === id);
+  if (!asset) return jsonResponse({ error: 'Asset not found' }, 404);
+
+  let device: DeviceRecord | null = null;
+  if (deviceId) {
+    const devices = filterDevicesForList(user, undefined, companies, await getDevicesFromDb(db));
+    device = devices.find((d) => d.id === deviceId) ?? null;
+    if (!device) return jsonResponse({ error: 'Device not found' }, 404);
+    const check = checkAssetDeviceLink(asset, device, allAssets, isParentUser(user));
+    if (!check.ok) return jsonResponse({ error: check.error }, check.status);
+  }
+
+  const { device: _linked, ...stored } = asset;
+  const updated: Asset = { ...stored, deviceId: deviceId ?? '' };
+  // Only this asset's row is written (not the whole app state, which would also rewrite `devices`).
+  await db
+    .prepare('INSERT INTO assets (id, payload, updated_at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE payload = VALUES(payload), updated_at = VALUES(updated_at)')
+    .bind(updated.id, JSON.stringify(updated), new Date().toISOString())
+    .run();
+  if (getAssetById(updated.id)) saveAsset(updated);
+  recordAuditEvent(user, 'update', 'asset', updated.id, updated.tenantId, device ? `${user.name} linked device ${device.name} to asset ${updated.name}` : `${user.name} removed the device from asset ${updated.name}`);
+
+  return jsonResponse(enrichAssetsWithDevices([updated], device ? [device] : [])[0]);
 };
 
 export const createAssetController = async (c: Context) => {
@@ -137,6 +191,25 @@ export const createAssetController = async (c: Context) => {
   } catch {
     return jsonResponse({ error: 'Invalid request body' }, 400);
   }
+};
+
+/** DELETE /api/assets/:id — removes the asset (its device, if any, is simply no longer linked). */
+export const deleteAssetController = async (c: Context) => {
+  const user = getUser(c);
+  if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
+  if (!hasPermission(user, 'assets.delete')) return jsonResponse({ error: 'Forbidden: missing assets.delete permission' }, 403);
+  const db = c.env?.DB as D1Like | undefined;
+  if (!db) return jsonResponse({ error: 'Deleting assets needs the database' }, 503);
+
+  const id = c.req.param('id');
+  const companies = await getCompaniesFromDb(db);
+  const asset = filterAssetsForList(user, undefined, companies, await getAssetsFromDb(db)).find((a) => a.id === id);
+  if (!asset) return jsonResponse({ error: 'Asset not found' }, 404);
+
+  await db.prepare('DELETE FROM assets WHERE id = ?').bind(asset.id).run();
+  deleteAsset(asset.id);
+  recordAuditEvent(user, 'delete', 'asset', asset.id, asset.tenantId, `${user.name} deleted asset ${asset.name}`);
+  return jsonResponse({ ok: true });
 };
 
 export const getAlertsController = async (c: Context) => {

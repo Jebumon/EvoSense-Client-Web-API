@@ -9,7 +9,8 @@
     "build": "tsc -p tsconfig.json && esbuild src/server.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/server.js --packages=external --banner:js=\"import { createRequire } from 'module'; const require = createRequire(import.meta.url);\"",
     "deploy": "wrangler deploy",
     "db:migrate:local": "wrangler d1 execute evosensefleet-db --file=./migrations/0001_app_state.sql --local && wrangler d1 execute evosensefleet-db --file=./migrations/0002_normalized_tables.sql --local",
-    "db:migrate:remote": "wrangler d1 execute evosensefleet-db --file=./migrations/0001_app_state.sql --remote && wrangler d1 execute evosensefleet-db --file=./migrations/0002_normalized_tables.sql --remote"
+    "db:migrate:remote": "wrangler d1 execute evosensefleet-db --file=./migrations/0001_app_state.sql --remote && wrangler d1 execute evosensefleet-db --file=./migrations/0002_normalized_tables.sql --remote",
+    "test": "node --import tsx --test test/*.test.ts"
   },
   "dependencies": {
     "@evosensefleet/shared": "^1.0.0",

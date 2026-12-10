@@ -42,6 +42,10 @@ export interface DeviceRecord extends FleetDevice {
   firmwareVersion?: string;
   model?: string;
   manufacturer?: string;
+  /** Raw `devices.status` from the ingestion backend (e.g. ON-STOCK, ACTIVE), for tracker devices. */
+  trackerStatus?: string;
+  /** New tracker still in stock with the parent company (ON-STOCK, no customer); parent users assign it. */
+  unassigned?: boolean;
 }
 
 export interface StreamSubscriber {

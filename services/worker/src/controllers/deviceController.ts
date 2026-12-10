@@ -3,15 +3,16 @@ import type { DeviceRecord } from '../types';
 import { jsonResponse } from '../utils/response';
 import { getUser } from '../services/sessionService';
 import { hasPermission } from '../services/permissionService';
-import { filterDevicesFor, filterDeviceEventsFor, canAccessCompany, getCompanyScopeForRequest, filterDevicesForList, getCompanyScopeForRequestFromList } from '../services/companyService';
+import { filterDevicesFor, filterDeviceEventsFor, canAccessCompany, getCompanyScopeForRequest, filterDevicesForList, getCompanyScopeForRequestFromList, isParentUser } from '../services/companyService';
 import { getDeviceById, saveDevice, deleteDevice } from '../repositories/deviceRepository';
 import { getCompanyById } from '../repositories/companyRepository';
-import { getCompaniesFromDb, getDevicesFromDb, getDeviceFromDb, getDeviceJourneyFromDb } from '../services/dbReadService';
+import { getAssetsFromDb, getCompaniesFromDb, getDevicesFromDb, getDeviceFromDb, getDeviceJourneyFromDb } from '../services/dbReadService';
+import { attachAssetsToDevices } from '../services/assetDeviceService';
 import { isRelationalPersistenceEnabled } from '../services/stateService';
 import { recordAuditEvent } from '../services/auditService';
 import { persistStateIfEnabled } from '../services/persistenceService';
 import { validateIMEI } from '../utils/validators';
-import { getTrackerActivityRows, getTrackerReportLog, getTrackerTripReports } from '../services/trackerDeviceService';
+import { assignTrackerToCompany, getTrackerActivityRows, getTrackerReportLog, getTrackerTripReports } from '../services/trackerDeviceService';
 import { buildActivityEvents, decodeReasons } from '../services/deviceEventService';
 import { readStoredTrips, syncDeviceTrips } from '../services/tripStoreService';
 import type { DeviceTrip } from '../services/tripService';
@@ -30,7 +31,8 @@ export const getDevicesController = async (c: Context) => {
   if (isRelationalPersistenceEnabled() && c.env?.DB) {
     const companies = await getCompaniesFromDb(c.env.DB);
     const devices = await getDevicesFromDb(c.env.DB);
-    return jsonResponse(filterDevicesForList(user, requestedCompanyId ?? undefined, companies, devices));
+    const visible = filterDevicesForList(user, requestedCompanyId ?? undefined, companies, devices);
+    return jsonResponse(attachAssetsToDevices(visible, await getAssetsFromDb(c.env.DB)));
   }
 
   return jsonResponse(filterDevicesFor(user, requestedCompanyId ?? undefined));
@@ -49,7 +51,7 @@ export const getDeviceController = async (c: Context) => {
     if (!dbDevice) return jsonResponse({ error: 'Device not found' }, 404);
     const companies = await getCompaniesFromDb(c.env.DB);
     if (filterDevicesForList(user, undefined, companies, [dbDevice]).length === 0) return jsonResponse({ error: 'Forbidden for target device' }, 403);
-    return jsonResponse(dbDevice);
+    return jsonResponse(attachAssetsToDevices([dbDevice], await getAssetsFromDb(c.env.DB))[0]);
   }
 
   const device = getDeviceById(id);
@@ -349,4 +351,43 @@ export const cancelDeviceCommandController = async (c: Context) => {
     return jsonResponse({ error: 'Only a command that has not been sent yet can be cancelled' }, 409);
   }
   return jsonResponse({ ok: true });
+};
+
+/** customer_id in the ingestion `devices` table is VARCHAR(20). */
+const MAX_COMPANY_ID_LENGTH = 20;
+
+/**
+ * POST /api/devices/:id/assign { companyId } — parent company only. Moves a tracker to a company:
+ * sets its ingestion `devices.customer_id` and status ACTIVE (so it is no longer "unassigned").
+ */
+export const assignDeviceCompanyController = async (c: Context) => {
+  const user = getUser(c);
+  if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
+  if (!isParentUser(user)) return jsonResponse({ error: 'Forbidden: only the parent company can assign trackers' }, 403);
+  if (!hasPermission(user, 'devices.update')) return jsonResponse({ error: 'Forbidden: missing devices.update permission' }, 403);
+
+  const id = c.req.param('id');
+  if (!id) return jsonResponse({ error: 'Device ID is required' }, 400);
+  const body = await c.req.json<{ companyId?: unknown }>().catch(() => ({ companyId: undefined }));
+  const companyId = typeof body.companyId === 'string' ? body.companyId.trim() : '';
+  if (!companyId || companyId.length > MAX_COMPANY_ID_LENGTH) {
+    return jsonResponse({ error: `companyId is required, at most ${MAX_COMPANY_ID_LENGTH} characters` }, 400);
+  }
+  if (!c.env?.DB) return jsonResponse({ error: 'Assigning needs the tracker database' }, 503);
+  const db = c.env.DB as D1Like;
+
+  const companies = await getCompaniesFromDb(db);
+  if (!companies.some((company) => company.id === companyId)) return jsonResponse({ error: 'Target company not found' }, 404);
+  const device = await getDeviceFromDb(db, id);
+  if (!device) return jsonResponse({ error: 'Device not found' }, 404);
+
+  const result = await assignTrackerToCompany(db, device, companyId);
+  if (result === 'not-tracker') return jsonResponse({ error: 'Only trackers from the ingestion backend can be assigned' }, 400);
+  if (result === 'unavailable') return jsonResponse({ error: 'Could not update the tracker; is the tracker database reachable?' }, 503);
+
+  // Not persisted as an app event: persisting app state writes payload rows into `devices`, which in
+  // this setup may be the ingestion table itself. The log line records who assigned what.
+  console.log(`[devices] ${user.email ?? user.id} assigned ${device.imei ?? device.id} (${device.id}) to ${companyId}`);
+
+  return jsonResponse((await getDeviceFromDb(db, device.id)) ?? { ...device, tenantId: companyId, unassigned: false, trackerStatus: 'ACTIVE' });
 };

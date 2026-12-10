@@ -112,6 +112,8 @@ export type FleetDevice = {
   parameters?: DeviceParameters;
   driverId?: string;
   assetId?: string;
+  /** Read-only: name of the asset this device is linked to. */
+  assetName?: string;
   createdAt: string;
 };
 
@@ -149,6 +151,8 @@ export type Asset = {
   type: string;
   status: 'active' | 'inactive' | 'maintenance';
   deviceId?: string;
+  /** Read-only: the linked device with its live data, filled in when assets are listed. */
+  device?: FleetDevice | null;
   location: string;
   value?: number;
   createdAt: string;
