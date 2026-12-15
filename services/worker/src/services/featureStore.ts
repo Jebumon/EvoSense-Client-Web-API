@@ -111,6 +111,14 @@ const TABLE_SQL = [
     alert_times TEXT NULL,
     updated_at VARCHAR(40) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  // Expo push tokens of the phones a user has signed in on. One row per phone; removed when Expo says it is gone.
+  `CREATE TABLE IF NOT EXISTS fleet_push_tokens (
+    token VARCHAR(190) NOT NULL PRIMARY KEY,
+    user_id VARCHAR(128) NOT NULL,
+    platform VARCHAR(16) NOT NULL,
+    updated_at VARCHAR(40) NOT NULL,
+    INDEX idx_fleet_push_tokens_user (user_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   // Alerts raised from tracker reports (shown on the Alerts page).
   `CREATE TABLE IF NOT EXISTS fleet_alerts (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,

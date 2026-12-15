@@ -7,6 +7,7 @@ import { createMaintenanceController, completeMaintenanceController, deleteMaint
 import { approveOrderController, cancelOrderController, createCatalogController, deleteCatalogController, getCatalogController, getDevicePlansController, getOrdersController, rejectOrderController, updateCatalogController } from '../controllers/planController';
 import { getCommunicationInsightsController, getInsightsController } from '../controllers/insightController';
 import { getNotificationsController, markNotificationsReadController } from '../controllers/notificationController';
+import { registerPushTokenController, removePushTokenController } from '../controllers/pushController';
 
 const dataApp = new Hono();
 const permittedRoles = ['admin', 'manager', 'operator', 'viewer'] as const;
@@ -45,6 +46,8 @@ dataApp.get('/insights', requireRole([...permittedRoles]), getInsightsController
 dataApp.get('/insights/communication', requireRole([...permittedRoles]), getCommunicationInsightsController);
 dataApp.get('/notifications', requireRole([...permittedRoles]), getNotificationsController);
 dataApp.post('/notifications/read', requireRole([...permittedRoles]), markNotificationsReadController);
+dataApp.post('/push-tokens', requireRole([...permittedRoles]), registerPushTokenController);
+dataApp.delete('/push-tokens', requireRole([...permittedRoles]), removePushTokenController);
 dataApp.get('/alerts', requireRole([...permittedRoles]), getAlertsController);
 dataApp.get('/events', requireRole([...permittedRoles]), getEventsController);
 

@@ -3,6 +3,7 @@ import type { D1Like, DeviceRecord } from '../types';
 import { ensureFeatureTables, featureAll, featureFirst, featureRun, parseJson } from './featureStore';
 import { getDescendantCompanyIdsFromList } from './companyService';
 import { geofenceVisibleTo } from './geofenceService';
+import { pushToUser } from './pushService';
 import { DEFAULT_ALERTS_ENABLED, NOTIFICATION_EVENT_TYPES, type NotificationEventType, type ProcEvent } from './processing';
 
 /**
@@ -134,7 +135,7 @@ export type NotificationPayload = Omit<FleetNotification, 'id' | 'readAt'>;
 
 /** Stores one notification; the same event is never stored twice for a user (dedupe key). */
 export async function insertNotification(db: D1Like, userId: string, dedupeKey: string, payload: NotificationPayload): Promise<void> {
-  await featureRun(
+  const result = await featureRun(
     db,
     'INSERT IGNORE INTO fleet_notifications (user_id, dedupe_key, type, payload, created_at) VALUES (?, ?, ?, ?, ?)',
     userId,
@@ -143,6 +144,10 @@ export async function insertNotification(db: D1Like, userId: string, dedupeKey: 
     JSON.stringify(payload),
     payload.createdAt,
   );
+  // Only a new row is pushed; INSERT IGNORE reports 0 rows when the same event was already stored.
+  if ((result.affectedRows ?? 0) > 0) {
+    await pushToUser(db, userId, { title: payload.title, body: payload.message, data: { screen: 'notifications', deviceId: payload.deviceId } });
+  }
 }
 
 type NotificationRow = { id: number | string; payload: string; read_at: string | null };
