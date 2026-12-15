@@ -146,7 +146,7 @@ export async function insertNotification(db: D1Like, userId: string, dedupeKey: 
   );
   // Only a new row is pushed; INSERT IGNORE reports 0 rows when the same event was already stored.
   if ((result.affectedRows ?? 0) > 0) {
-    await pushToUser(db, userId, { title: payload.title, body: payload.message, data: { screen: 'notifications', deviceId: payload.deviceId } });
+    await pushToUser(db, userId, { title: payload.title, body: payload.message, type: payload.type, data: { screen: 'notifications', deviceId: payload.deviceId, type: payload.type } });
   }
 }
 

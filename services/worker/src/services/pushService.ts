@@ -13,18 +13,42 @@ const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 /** Expo accepts up to 100 messages per request. */
 const CHUNK = 100;
 const TOKEN_PATTERN = /^(Exponent|Expo)PushToken\[[^\]\s]+\]$/;
-/** Android channel the app creates for alerts (see alertNotifier.ts in the app). */
-const ANDROID_CHANNEL = 'alerts';
+/**
+ * How loud an alert is, the same rules as the web and mobile apps (alertSound.ts / alarmLevels.ts):
+ * panic and collision → critical (long alarm); power cut, tampering, towing, movement while parked → urgent (alarm);
+ * everything else → chime.
+ */
+type AlarmLevel = 'critical' | 'urgent' | 'chime';
+const CRITICAL: ReadonlySet<string> = new Set(['panic', 'collision']);
+const URGENT: ReadonlySet<string> = new Set(['power_disconnected', 'tampering', 'towing', 'parked_motion']);
+export function alarmLevel(type?: string): AlarmLevel {
+  if (type && CRITICAL.has(type)) return 'critical';
+  if (type && URGENT.has(type)) return 'urgent';
+  return 'chime';
+}
 
-export type PushPayload = { title: string; body: string; data?: Record<string, string> };
-export type ExpoMessage = { to: string; title: string; body: string; data?: Record<string, string>; sound: 'default'; priority: 'high'; channelId: string };
+/**
+ * The phone app's Android channel and bundled sound for each level (see alertNotifier.ts in EvolvFleet-Mobile).
+ * Android plays the channel's sound, so the push names the channel; iOS plays the file named in `sound`.
+ * This is how the app's own chime and alarm play even when the app is closed.
+ */
+const LEVEL_TARGET: Record<AlarmLevel, { channelId: string; sound: string }> = {
+  chime: { channelId: 'alert-chime', sound: 'alert_chime.wav' },
+  urgent: { channelId: 'alert-urgent', sound: 'alert_urgent.wav' },
+  critical: { channelId: 'alert-critical', sound: 'alert_critical.wav' },
+};
+
+/** `type` is the notification's event type (e.g. 'panic'); it picks the sound. */
+export type PushPayload = { title: string; body: string; type?: string; data?: Record<string, string> };
+export type ExpoMessage = { to: string; title: string; body: string; data?: Record<string, string>; sound: string; priority: 'high'; channelId: string };
 export type ExpoTicket = { status: 'ok' | 'error'; details?: { error?: string } };
 
 export const isExpoPushToken = (token: unknown): token is string => typeof token === 'string' && TOKEN_PATTERN.test(token);
 
 /** One message per token, in the same order as the tokens (Expo's replies come back in that order). */
 export function buildMessages(tokens: string[], payload: PushPayload): ExpoMessage[] {
-  return tokens.map((to) => ({ to, title: payload.title, body: payload.body, data: payload.data, sound: 'default', priority: 'high', channelId: ANDROID_CHANNEL }));
+  const { channelId, sound } = LEVEL_TARGET[alarmLevel(payload.type)];
+  return tokens.map((to) => ({ to, title: payload.title, body: payload.body, data: payload.data, sound, priority: 'high', channelId }));
 }
 
 /** Tokens Expo says no longer belong to an app install (uninstalled, or notifications turned off). Those should be removed. */
