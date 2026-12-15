@@ -12,14 +12,15 @@ function scope(c: Context) {
   return { user, db };
 }
 
-/** GET /api/notifications?limit=50&unread=1 — the signed-in user's notifications, newest first, with the unread count. */
+/** GET /api/notifications?limit=50&offset=0&unread=1 — the signed-in user's notifications, newest first, with the unread count. */
 export const getNotificationsController = async (c: Context) => {
   const s = scope(c);
   if ('error' in s) return s.error;
   const limit = Number(c.req.query('limit') ?? '50');
+  const offset = Number(c.req.query('offset') ?? '0');
   const unreadOnly = c.req.query('unread') === '1';
   return jsonResponse({
-    notifications: await listNotifications(s.db, s.user.id, Number.isFinite(limit) ? limit : 50, unreadOnly),
+    notifications: await listNotifications(s.db, s.user.id, Number.isFinite(limit) ? limit : 50, unreadOnly, Number.isFinite(offset) ? offset : 0),
     unreadCount: await countUnread(s.db, s.user.id),
   });
 };

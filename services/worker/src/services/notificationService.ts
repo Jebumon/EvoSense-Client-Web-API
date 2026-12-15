@@ -157,12 +157,13 @@ function toNotification(row: NotificationRow): FleetNotification | null {
   return payload ? { ...payload, id: String(row.id), readAt: row.read_at ?? null } : null;
 }
 
-export async function listNotifications(db: D1Like, userId: string, limit: number, unreadOnly: boolean): Promise<FleetNotification[]> {
+export async function listNotifications(db: D1Like, userId: string, limit: number, unreadOnly: boolean, offset = 0): Promise<FleetNotification[]> {
   if (!(await ensureFeatureTables(db))) return [];
   const capped = Math.max(1, Math.min(Math.floor(limit) || 50, 200));
+  const skip = Math.max(0, Math.min(Math.floor(offset) || 0, 100_000));
   const rows = await featureAll<NotificationRow>(
     db,
-    `SELECT id, payload, read_at FROM fleet_notifications WHERE user_id = ?${unreadOnly ? ' AND read_at IS NULL' : ''} ORDER BY id DESC LIMIT ${capped}`,
+    `SELECT id, payload, read_at FROM fleet_notifications WHERE user_id = ?${unreadOnly ? ' AND read_at IS NULL' : ''} ORDER BY id DESC LIMIT ${capped} OFFSET ${skip}`,
     userId,
   );
   return rows.map(toNotification).filter((n): n is FleetNotification => n !== null);

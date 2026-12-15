@@ -537,13 +537,14 @@ export type TrackerReportRow = {
 };
 
 /** Raw report log for the Activity tab, newest first. */
-export async function getTrackerReportLog(db: D1Like, device: DeviceRecord, fromMs: number, toMs: number, limit: number): Promise<TrackerReportRow[]> {
+export async function getTrackerReportLog(db: D1Like, device: DeviceRecord, fromMs: number, toMs: number, limit: number, offset = 0): Promise<TrackerReportRow[]> {
   const { schema } = await getTrackerSchema(db);
   if (!schema) return [];
   const q = `\`${schema}\``;
   const numericId = await resolveTrackerId(db, q, device);
   if (!numericId) return [];
   const safeLimit = Math.max(1, Math.min(Math.floor(limit) || 500, 5000));
+  const safeOffset = Math.max(0, Math.min(Math.floor(offset) || 0, 100_000));
 
   type Row = {
     id: number | string;
@@ -573,7 +574,7 @@ export async function getTrackerReportLog(db: D1Like, device: DeviceRecord, from
      LEFT JOIN ${q}.telemetry_raw_payloads p ON p.telemetry_report_id = r.id
      WHERE r.device_id = ? AND r.report_timestamp >= ? AND r.report_timestamp <= ?
      ORDER BY r.report_timestamp DESC, r.id DESC
-     LIMIT ${safeLimit}`,
+     LIMIT ${safeLimit} OFFSET ${safeOffset}`,
     Number(numericId),
     toSqlUtc(fromMs),
     toSqlUtc(toMs),

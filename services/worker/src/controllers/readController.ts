@@ -28,6 +28,7 @@ import { saveAsset, getAssetById, deleteAsset } from '../repositories/deviceRepo
 import { attachAssetsToDevices, checkAssetDeviceLink, enrichAssetsWithDevices } from '../services/assetDeviceService';
 import { recordAuditEvent } from '../services/auditService';
 import type { D1Like } from '../types';
+import { newestFirst, readPage, slicePage } from '../utils/paging';
 import { decorateAssets } from '../services/assetDecorator';
 import { setDeviceUnitSystem } from '../services/deviceSettingsService';
 import { setOdometer } from '../services/odometerService';
@@ -233,10 +234,10 @@ export const getAlertsController = async (c: Context) => {
     const companies = await getCompaniesFromDb(c.env.DB);
     const devices = await getDevicesFromDb(c.env.DB);
     const alerts = await getAlertsFromDb(c.env.DB);
-    return jsonResponse(filterAlertsForList(scope.user, scope.companyId ?? undefined, companies, devices, alerts));
+    return jsonResponse(pageNewestFirst(c, filterAlertsForList(scope.user, scope.companyId ?? undefined, companies, devices, alerts)));
   }
 
-  return jsonResponse(filterAlertsFor(scope.user, scope.companyId));
+  return jsonResponse(pageNewestFirst(c, filterAlertsFor(scope.user, scope.companyId)));
 };
 
 export const getEventsController = async (c: Context) => {
@@ -246,11 +247,17 @@ export const getEventsController = async (c: Context) => {
   if (isRelationalPersistenceEnabled() && c.env?.DB) {
     const companies = await getCompaniesFromDb(c.env.DB);
     const events = await getEventsFromDb(c.env.DB);
-    return jsonResponse(filterEventsForList(scope.user, scope.companyId ?? undefined, companies, events));
+    return jsonResponse(pageNewestFirst(c, filterEventsForList(scope.user, scope.companyId ?? undefined, companies, events)));
   }
 
-  return jsonResponse(filterEventsFor(scope.user, scope.companyId));
+  return jsonResponse(pageNewestFirst(c, filterEventsFor(scope.user, scope.companyId)));
 };
+
+/** With ?limit=&offset=, the newest-first page the app asked for; without them, the whole list as before. */
+function pageNewestFirst<T extends { createdAt: string }>(c: Context, list: T[]): T[] {
+  const page = readPage(c);
+  return page ? slicePage(newestFirst(list, (item) => item.createdAt), page) : list;
+}
 
 const ASSET_STATUSES = ['active', 'inactive', 'maintenance'] as const;
 

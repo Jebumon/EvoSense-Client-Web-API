@@ -21,6 +21,7 @@ import { computeTrips } from '../services/tripService';
 import { setDeviceUnitSystem } from '../services/deviceSettingsService';
 import { deleteAppDevice, findDeviceWithImei, getAppDevice, insertAppDevice, updateAppDevice } from '../services/deviceStoreService';
 import { isUnitSystem, unitSystemFromSpeedUnit } from '../utils/units';
+import { readPage, slicePage } from '../utils/paging';
 import { cancelDeviceCommand, listDeviceCommands, queueDeviceCommand, validateCommand } from '../services/deviceCommandService';
 
 const MAX_TRIP_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
@@ -142,15 +143,15 @@ async function tripsForRange(db: D1Like, device: DeviceRecord, from: number, to:
   return computeTrips(device.id, reports, now).filter((t) => Date.parse(t.end.t) >= from && Date.parse(t.start.t) <= to);
 }
 
-/** GET /api/devices/:id/trips?from=ISO&to=ISO — trips with start/end, trigger and idle periods, newest first. */
+/** GET /api/devices/:id/trips?from=ISO&to=ISO&limit=N&offset=M — trips with start/end, trigger and idle periods, newest first. */
 export const getDeviceTripsController = async (c: Context) => {
   const scope = await resolveDeviceRange(c);
   if (scope instanceof Response) return scope;
-  return jsonResponse(await tripsForRange(c.env.DB, scope.device, scope.from, scope.to, scope.now));
+  return jsonResponse(slicePage(await tripsForRange(c.env.DB, scope.device, scope.from, scope.to, scope.now), readPage(c)));
 };
 
 /**
- * GET /api/devices/:id/activity?from=ISO&to=ISO&include=routine
+ * GET /api/devices/:id/activity?from=ISO&to=ISO&include=routine&limit=N&offset=M
  * Device timeline, newest first: ignition on/off, movement / idling / stationary (the same states
  * trips are built from), trip start/end, status changes (power, battery, GPS jamming, immobiliser,
  * roaming, boot lock) and the tracker's own alarms (vibration while parked, harsh driving, …).
@@ -164,11 +165,11 @@ export const getDeviceActivityController = async (c: Context) => {
 
   const samples = (await getTrackerActivityRows(c.env.DB, device, from - 60 * 60 * 1000, to, 20000)).reverse(); // oldest first
   const trips = await tripsForRange(c.env.DB, device, from, to, now);
-  return jsonResponse(buildActivityEvents(device.id, samples, trips, from, to, includeRoutine));
+  return jsonResponse(slicePage(buildActivityEvents(device.id, samples, trips, from, to, includeRoutine), readPage(c, 500)));
 };
 
 /**
- * GET /api/devices/:id/reports?from=ISO&to=ISO&limit=N
+ * GET /api/devices/:id/reports?from=ISO&to=ISO&limit=N&offset=M
  * Raw report log (Activity tab), newest first: report time, received time, latency, position,
  * every reason the tracker gave (including routine ones such as GPS fix and sleep start),
  * and the device's firmware version.
@@ -177,7 +178,12 @@ export const getDeviceReportsController = async (c: Context) => {
   const scope = await resolveDeviceRange(c);
   if (scope instanceof Response) return scope;
   const limitParam = Number(c.req.query('limit') ?? '1000');
-  const rows = await getTrackerReportLog(c.env.DB, scope.device, scope.from, scope.to, Number.isFinite(limitParam) ? limitParam : 1000);
+  const offsetParam = Number(c.req.query('offset') ?? '0');
+  const rows = await getTrackerReportLog(
+    c.env.DB, scope.device, scope.from, scope.to,
+    Number.isFinite(limitParam) ? limitParam : 1000,
+    Number.isFinite(offsetParam) ? offsetParam : 0,
+  );
   return jsonResponse({
     firmwareVersion: scope.device.firmwareVersion ?? null,
     model: scope.device.model ?? null,
@@ -328,12 +334,13 @@ async function resolveDeviceAccess(c: Context, permission: 'devices.view' | 'dev
   return { user, device, db: c.env.DB as D1Like };
 }
 
-/** GET /api/devices/:id/commands — commands sent to the tracker and its replies, newest first. */
+/** GET /api/devices/:id/commands?limit=N&offset=M — commands sent to the tracker and its replies, newest first. */
 export const getDeviceCommandsController = async (c: Context) => {
   const scope = await resolveDeviceAccess(c, 'devices.view');
   if (scope instanceof Response) return scope;
   const limit = Number(c.req.query('limit') ?? '200');
-  return jsonResponse({ commands: await listDeviceCommands(scope.db, scope.device, Number.isFinite(limit) ? limit : 200) });
+  const offset = Number(c.req.query('offset') ?? '0');
+  return jsonResponse({ commands: await listDeviceCommands(scope.db, scope.device, Number.isFinite(limit) ? limit : 200, Number.isFinite(offset) ? offset : 0) });
 };
 
 /** POST /api/devices/:id/commands { command: "$TEST" } — queues a command; it is sent when the tracker is connected. */

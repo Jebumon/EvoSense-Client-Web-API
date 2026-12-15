@@ -111,13 +111,14 @@ function mapRow(row: RawRow): DeviceCommandRow {
 const SELECT_COLUMNS = 'id, command, status, queued_at, queued_by, sent_at, response, response_at, error';
 
 /** Commands and replies for a device, newest first. */
-export async function listDeviceCommands(db: D1Like, device: DeviceRecord, limit = 200): Promise<DeviceCommandRow[]> {
+export async function listDeviceCommands(db: D1Like, device: DeviceRecord, limit = 200, offset = 0): Promise<DeviceCommandRow[]> {
   if (!device.imei) return [];
   const q = await ensureDeviceCommandsTable(db);
   if (!q) return [];
   const safeLimit = Math.max(1, Math.min(1000, Math.floor(limit)));
+  const safeOffset = Math.max(0, Math.min(100_000, Math.floor(offset) || 0));
   const rows = await db
-    .prepare(`SELECT ${SELECT_COLUMNS} FROM ${q}.device_commands WHERE imei = ? ORDER BY COALESCE(queued_at, response_at) DESC, id DESC LIMIT ${safeLimit}`)
+    .prepare(`SELECT ${SELECT_COLUMNS} FROM ${q}.device_commands WHERE imei = ? ORDER BY COALESCE(queued_at, response_at) DESC, id DESC LIMIT ${safeLimit} OFFSET ${safeOffset}`)
     .bind(device.imei)
     .all<RawRow>();
   return (Array.isArray(rows) ? rows : []).map(mapRow);
