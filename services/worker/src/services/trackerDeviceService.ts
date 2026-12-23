@@ -532,9 +532,45 @@ export type TrackerReportRow = {
   sequence: number | null;
   reasonFlags: number;
   protocol: string | null;
+  /** Firmware the tracker ran when it sent this report; null for reports stored before that was recorded. */
+  firmwareVersion: string | null;
   /** The tracker sent this from its memory (buffered while offline), so a long latency is expected. */
   stored: boolean;
 };
+
+/** How many reports the device sent in the period, and how many of them had a GPS fix. */
+export async function getTrackerReportTotals(db: D1Like, device: DeviceRecord, fromMs: number, toMs: number): Promise<{ reports: number; gpsFix: number } | null> {
+  const { schema } = await getTrackerSchema(db);
+  if (!schema) return null;
+  const q = `\`${schema}\``;
+  const numericId = await resolveTrackerId(db, q, device);
+  if (!numericId) return null;
+  const rows = await safeAll<{ reports: number | string | null; gps_fix: number | string | null }>(
+    db,
+    `SELECT COUNT(*) AS reports, COALESCE(SUM(gps_valid), 0) AS gps_fix
+     FROM ${q}.telemetry_reports
+     WHERE device_id = ? AND report_timestamp >= ? AND report_timestamp <= ?`,
+    Number(numericId),
+    toSqlUtc(fromMs),
+    toSqlUtc(toMs),
+  );
+  if (rows.length === 0) return null;
+  return { reports: toNumber(rows[0].reports) ?? 0, gpsFix: toNumber(rows[0].gps_fix) ?? 0 };
+}
+
+let reportFirmwareCache: { schema: string; present: boolean; at: number } | null = null;
+
+/** Whether telemetry_reports has the per-report firmware_version column (added by the ingestion migration); cached for 5 minutes. */
+async function hasReportFirmwareColumn(db: D1Like, schema: string): Promise<boolean> {
+  if (reportFirmwareCache && reportFirmwareCache.schema === schema && Date.now() - reportFirmwareCache.at < 5 * 60_000) return reportFirmwareCache.present;
+  const rows = await safeAll<{ COLUMN_NAME: string }>(
+    db,
+    `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'telemetry_reports' AND COLUMN_NAME = 'firmware_version'`,
+    schema,
+  );
+  reportFirmwareCache = { schema, present: rows.length > 0, at: Date.now() };
+  return reportFirmwareCache.present;
+}
 
 /** Raw report log for the Activity tab, newest first. */
 export async function getTrackerReportLog(db: D1Like, device: DeviceRecord, fromMs: number, toMs: number, limit: number, offset = 0): Promise<TrackerReportRow[]> {
@@ -563,13 +599,15 @@ export async function getTrackerReportLog(db: D1Like, device: DeviceRecord, from
     sequence_number: string | number | null;
     raw_reason_flags: string | number | null;
     protocol: string | null;
+    firmware_version: string | null;
   };
+  const firmwareColumn = (await hasReportFirmwareColumn(db, schema)) ? 'r.firmware_version' : 'NULL AS firmware_version';
   const rows = await safeAll<Row>(
     db,
     `SELECT r.id, r.report_timestamp, r.received_at, p.created_at AS stored_at, r.stored_report,
             r.latitude, r.longitude, r.gps_valid, r.speed_kph, r.ignition_state,
             r.external_voltage_v, r.device_battery_level_percent, r.gnss_satellites_in_use, r.sequence_number,
-            r.raw_reason_flags, r.protocol
+            r.raw_reason_flags, r.protocol, ${firmwareColumn}
      FROM ${q}.telemetry_reports r
      LEFT JOIN ${q}.telemetry_raw_payloads p ON p.telemetry_report_id = r.id
      WHERE r.device_id = ? AND r.report_timestamp >= ? AND r.report_timestamp <= ?
@@ -608,6 +646,7 @@ export async function getTrackerReportLog(db: D1Like, device: DeviceRecord, from
         sequence: toNumber(row.sequence_number) ?? null,
         reasonFlags: toNumber(row.raw_reason_flags) ?? 0,
         protocol: row.protocol ?? null,
+        firmwareVersion: row.firmware_version ?? null,
         stored: toBool(row.stored_report),
       };
     })

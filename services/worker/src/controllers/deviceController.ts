@@ -12,7 +12,7 @@ import { isRelationalPersistenceEnabled } from '../services/stateService';
 import { recordAuditEvent } from '../services/auditService';
 import { persistStateIfEnabled } from '../services/persistenceService';
 import { validateIMEI } from '../utils/validators';
-import { assignTrackerToCompany, toTrackerCustomerId, getTrackerActivityRows, getTrackerReportLog, getTrackerTripReports } from '../services/trackerDeviceService';
+import { assignTrackerToCompany, toTrackerCustomerId, getTrackerActivityRows, getTrackerReportLog, getTrackerReportTotals, getTrackerTripReports } from '../services/trackerDeviceService';
 import { buildActivityEvents, decodeReasons } from '../services/deviceEventService';
 import { readStoredTrips, syncDeviceTrips } from '../services/tripStoreService';
 import type { DeviceTrip } from '../services/tripService';
@@ -172,24 +172,26 @@ export const getDeviceActivityController = async (c: Context) => {
  * GET /api/devices/:id/reports?from=ISO&to=ISO&limit=N&offset=M
  * Raw report log (Activity tab), newest first: report time, received time, latency, position,
  * every reason the tracker gave (including routine ones such as GPS fix and sleep start),
- * and the device's firmware version.
+ * the firmware each report was sent with, and the device's current firmware version.
  */
 export const getDeviceReportsController = async (c: Context) => {
   const scope = await resolveDeviceRange(c);
   if (scope instanceof Response) return scope;
   const limitParam = Number(c.req.query('limit') ?? '1000');
   const offsetParam = Number(c.req.query('offset') ?? '0');
-  const rows = await getTrackerReportLog(
-    c.env.DB, scope.device, scope.from, scope.to,
-    Number.isFinite(limitParam) ? limitParam : 1000,
-    Number.isFinite(offsetParam) ? offsetParam : 0,
-  );
+  const offset = Number.isFinite(offsetParam) ? offsetParam : 0;
+  const [rows, totals] = await Promise.all([
+    getTrackerReportLog(c.env.DB, scope.device, scope.from, scope.to, Number.isFinite(limitParam) ? limitParam : 1000, offset),
+    // Period totals only with the first page; older pages don't need them again.
+    offset === 0 ? getTrackerReportTotals(c.env.DB, scope.device, scope.from, scope.to) : Promise.resolve(null),
+  ]);
   return jsonResponse({
     firmwareVersion: scope.device.firmwareVersion ?? null,
     model: scope.device.model ?? null,
+    ...(totals ? { totals } : {}),
+    // Each report carries the firmware it was sent with; null for reports stored before that was recorded.
     reports: rows.map(({ reasonFlags, ...row }) => ({
       ...row,
-      firmwareVersion: scope.device.firmwareVersion ?? null,
       events: decodeReasons(reasonFlags).map((r) => ({ code: r.code, label: r.label, severity: r.severity })),
     })),
   });
