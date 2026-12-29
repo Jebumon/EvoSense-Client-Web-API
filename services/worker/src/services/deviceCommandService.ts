@@ -4,7 +4,7 @@ import { getTrackerSchema, resolveTrackerId } from './trackerDeviceService';
 /**
  * Commands for trackers: the web app queues rows in `device_commands`; the ingestion backend sends
  * them to the tracker when it is connected and writes the reply back into the same row.
- * Command format (Astra): one line starting with '$', e.g. `$TEST` or `$PORT,2010`.
+ * Command format: one line starting with '$' (Astra, e.g. `$TEST`) or '#' (EvolvSense's own ES models, e.g. `#STAT`).
  */
 
 export type DeviceCommandStatus = 'queued' | 'sent' | 'responded' | 'no_response' | 'failed' | 'cancelled' | 'unsolicited';
@@ -42,11 +42,11 @@ export function deviceCommandsTableSql(q: string): string {
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`;
 }
 
-/** One printable ASCII line starting with '$', at most 200 characters. */
+/** One printable ASCII line starting with '$' or '#', at most 200 characters. */
 export function validateCommand(text: unknown): string | null {
   if (typeof text !== 'string') return null;
   const command = text.trim();
-  return /^\$[\x20-\x7e]{1,199}$/.test(command) ? command : null;
+  return /^[$#][\x20-\x7e]{1,199}$/.test(command) ? command : null;
 }
 
 const tableReady = new Map<string, Promise<boolean>>();

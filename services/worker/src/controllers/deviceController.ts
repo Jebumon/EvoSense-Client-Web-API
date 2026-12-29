@@ -351,7 +351,7 @@ export const createDeviceCommandController = async (c: Context) => {
   if (scope instanceof Response) return scope;
   const body = await c.req.json<{ command?: unknown }>().catch(() => ({ command: undefined }));
   const command = validateCommand(body.command);
-  if (!command) return jsonResponse({ error: 'A command is one line of plain text starting with $, at most 200 characters (e.g. $TEST)' }, 400);
+  if (!command) return jsonResponse({ error: 'A command is one line of plain text starting with $ or #, at most 200 characters (e.g. $TEST or #STAT)' }, 400);
   const row = await queueDeviceCommand(scope.db, scope.device, command, scope.user);
   if (!row) return jsonResponse({ error: 'Could not queue the command; is the tracker database reachable?' }, 503);
   // The row itself records who queued what and when.
