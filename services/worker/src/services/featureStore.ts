@@ -53,6 +53,7 @@ const TABLE_SQL = [
   `CREATE TABLE IF NOT EXISTS fleet_device_settings (
     device_id VARCHAR(128) NOT NULL PRIMARY KEY,
     unit_system VARCHAR(10) NOT NULL,
+    trip_mode VARCHAR(10) NULL,
     updated_at VARCHAR(40) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS fleet_geofences (
@@ -137,6 +138,8 @@ const COLUMN_UPGRADES = [
   'ALTER TABLE fleet_processing_state ADD COLUMN last_battery DOUBLE NULL',
   'ALTER TABLE fleet_processing_state ADD COLUMN last_jam TINYINT(1) NOT NULL DEFAULT 0',
   'ALTER TABLE fleet_processing_state ADD COLUMN alert_times TEXT NULL',
+  // How trips are found for the device: 'system' (from movement, the default) or 'device' (journey start/stop).
+  'ALTER TABLE fleet_device_settings ADD COLUMN trip_mode VARCHAR(10) NULL',
 ];
 
 const ready = new WeakMap<object, Promise<boolean>>();

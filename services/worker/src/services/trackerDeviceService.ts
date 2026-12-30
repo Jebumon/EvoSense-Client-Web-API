@@ -384,6 +384,21 @@ function toSqlUtc(ms: number): string {
   return new Date(ms).toISOString().replace('T', ' ').replace('Z', '');
 }
 
+/** Protocol of the tracker's latest report (e.g. 'astra', 'gt06'); null when unknown. */
+export async function getTrackerLatestProtocol(db: D1Like, device: DeviceRecord): Promise<string | null> {
+  const { schema } = await getTrackerSchema(db);
+  if (!schema) return null;
+  const q = `\`${schema}\``;
+  const numericId = await resolveTrackerId(db, q, device);
+  if (!numericId) return null;
+  const rows = await safeAll<{ protocol: string | null }>(
+    db,
+    `SELECT r.protocol FROM ${q}.telemetry_reports r WHERE r.device_id = ? ORDER BY r.report_timestamp DESC LIMIT 1`,
+    Number(numericId),
+  );
+  return rows[0]?.protocol ?? null;
+}
+
 const MAX_TRIP_REPORTS = 50_000;
 
 /** Reports for trip detection, oldest first, between two instants. */
@@ -394,9 +409,11 @@ export async function getTrackerTripReports(db: D1Like, device: DeviceRecord, fr
   const numericId = await resolveTrackerId(db, q, device);
   if (!numericId) return [];
 
-  const rows = await safeAll<TelemetryRow & { id: number | string }>(
+  const rows = await safeAll<
+    TelemetryRow & { id: number | string; sequence_number: number | string | null; raw_reason_flags: number | string | null; journey_distance_km: number | string | null }
+  >(
     db,
-    `SELECT r.id, ${TELEMETRY_COLUMNS}
+    `SELECT r.id, ${TELEMETRY_COLUMNS}, r.sequence_number, r.raw_reason_flags, r.journey_distance_km
      FROM ${q}.telemetry_reports r
      WHERE r.device_id = ? AND r.report_timestamp >= ? AND r.report_timestamp <= ?
      ORDER BY r.report_timestamp ASC, r.id ASC
@@ -420,6 +437,9 @@ export async function getTrackerTripReports(db: D1Like, device: DeviceRecord, fr
         speed: toNumber(row.speed_kph) ?? null,
         lat: lat ?? null,
         lng: lng ?? null,
+        seq: toNumber(row.sequence_number) ?? null,
+        flags: toNumber(row.raw_reason_flags) ?? 0,
+        journeyKm: toNumber(row.journey_distance_km) ?? null,
       };
     })
     .filter((r): r is TripReport => r !== null);

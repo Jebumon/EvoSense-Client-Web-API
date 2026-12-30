@@ -12,13 +12,12 @@ import { isRelationalPersistenceEnabled } from '../services/stateService';
 import { recordAuditEvent } from '../services/auditService';
 import { persistStateIfEnabled } from '../services/persistenceService';
 import { validateIMEI } from '../utils/validators';
-import { assignTrackerToCompany, toTrackerCustomerId, getTrackerActivityRows, getTrackerReportLog, getTrackerReportTotals, getTrackerTripReports } from '../services/trackerDeviceService';
+import { assignTrackerToCompany, toTrackerCustomerId, getTrackerActivityRows, getTrackerReportLog, getTrackerLatestProtocol, getTrackerReportTotals, getTrackerTripReports } from '../services/trackerDeviceService';
 import { buildActivityEvents, countActivity, decodeReasons, filterActivity, isActivityFilter } from '../services/deviceEventService';
-import { readStoredTrips, syncDeviceTrips } from '../services/tripStoreService';
+import { computeTripsFor, readStoredTrips, rebuildDeviceTrips, syncDeviceTrips } from '../services/tripStoreService';
 import type { DeviceTrip } from '../services/tripService';
 import type { D1Like } from '../types';
-import { computeTrips } from '../services/tripService';
-import { setDeviceUnitSystem } from '../services/deviceSettingsService';
+import { getDeviceTripMode, isTripMode, setDeviceTripMode, setDeviceUnitSystem } from '../services/deviceSettingsService';
 import { deleteAppDevice, findDeviceWithImei, getAppDevice, insertAppDevice, updateAppDevice } from '../services/deviceStoreService';
 import { isUnitSystem, unitSystemFromSpeedUnit } from '../utils/units';
 import { readPage, slicePage } from '../utils/paging';
@@ -139,8 +138,8 @@ async function tripsForRange(db: D1Like, device: DeviceRecord, from: number, to:
     if (stored) return stored;
   }
   // Read a little before the range so a trip under way at `from` keeps its real start.
-  const reports = await getTrackerTripReports(db, device, from - 60 * 60 * 1000, to);
-  return computeTrips(device.id, reports, now).filter((t) => Date.parse(t.end.t) >= from && Date.parse(t.start.t) <= to);
+  const [reports, mode] = await Promise.all([getTrackerTripReports(db, device, from - 60 * 60 * 1000, to), getDeviceTripMode(db, device.id)]);
+  return computeTripsFor(mode, device.id, reports, now).filter((t) => Date.parse(t.end.t) >= from && Date.parse(t.start.t) <= to);
 }
 
 /** GET /api/devices/:id/trips?from=ISO&to=ISO&limit=N&offset=M — trips with start/end, trigger and idle periods, newest first. */
@@ -434,8 +433,11 @@ export const assignDeviceCompanyController = async (c: Context) => {
 };
 
 /**
- * PUT /api/devices/:id/settings { unitSystem: 'metric' | 'imperial' } — kilometres or miles for this device.
- * The asset linked to the device shows (and changes) the same choice. Needs devices.update.
+ * PUT /api/devices/:id/settings { unitSystem?: 'metric' | 'imperial', tripMode?: 'system' | 'device' }
+ *  - unitSystem: kilometres or miles for this device. The asset linked to the device shows (and changes) the same choice.
+ *  - tripMode: how trips are found. 'system' from movement, ignition and stops; 'device' from the tracker's
+ *    journey start/stop reports. Changing it rebuilds the device's stored trips (last TRIP_BACKFILL_DAYS).
+ * Needs devices.update.
  */
 export const updateDeviceSettingsController = async (c: Context) => {
   const user = getUser(c);
@@ -450,8 +452,30 @@ export const updateDeviceSettingsController = async (c: Context) => {
   const companies = await getCompaniesFromDb(db);
   if (filterDevicesForList(user, undefined, companies, [device]).length === 0) return jsonResponse({ error: 'Forbidden for target device' }, 403);
 
-  const body = await c.req.json<{ unitSystem?: unknown }>().catch(() => null);
-  if (!isUnitSystem(body?.unitSystem)) return jsonResponse({ error: 'unitSystem must be metric or imperial' }, 400);
-  if (!(await setDeviceUnitSystem(db, device.id, body.unitSystem))) return jsonResponse({ error: 'Could not save the unit setting; is the database reachable?' }, 503);
+  const body = await c.req.json<{ unitSystem?: unknown; tripMode?: unknown }>().catch(() => null);
+  const hasUnit = body !== null && 'unitSystem' in body;
+  const hasTripMode = body !== null && 'tripMode' in body;
+  if (!hasUnit && !hasTripMode) return jsonResponse({ error: 'Send unitSystem and/or tripMode' }, 400);
+  if (hasUnit && !isUnitSystem(body.unitSystem)) return jsonResponse({ error: 'unitSystem must be metric or imperial' }, 400);
+  if (hasTripMode && !isTripMode(body.tripMode)) return jsonResponse({ error: 'tripMode must be system or device' }, 400);
+  if (hasTripMode && body.tripMode === 'device') {
+    // Only Astra Protocol X trackers send journey start/stop; others would get no trips at all.
+    const protocol = await getTrackerLatestProtocol(db, device);
+    if (protocol !== null && protocol.toLowerCase() !== 'astra') {
+      return jsonResponse({ error: `This tracker (${protocol}) doesn't report journeys; use system trip detection` }, 400);
+    }
+  }
+  if (hasUnit && isUnitSystem(body.unitSystem) && !(await setDeviceUnitSystem(db, device.id, body.unitSystem))) {
+    return jsonResponse({ error: 'Could not save the unit setting; is the database reachable?' }, 503);
+  }
+  if (hasTripMode && isTripMode(body.tripMode)) {
+    const before = await getDeviceTripMode(db, device.id);
+    if (!(await setDeviceTripMode(db, device, body.tripMode))) return jsonResponse({ error: 'Could not save the trip setting; is the database reachable?' }, 503);
+    if (before !== body.tripMode) {
+      // Rebuilding reads up to 30 days of reports; do it in the background so the request returns at once.
+      void rebuildDeviceTrips(db, device).catch((err) => console.error('[trips] rebuild failed:', err instanceof Error ? err.message : err));
+      console.log(`[devices] ${user.email ?? user.id} set trip mode of ${device.imei ?? device.id} to ${body.tripMode}`);
+    }
+  }
   return jsonResponse((await getDeviceFromDb(db, device.id)) ?? device);
 };

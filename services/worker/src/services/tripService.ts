@@ -64,6 +64,12 @@ export type TripReport = {
   speed: number | null;
   lat: number | null;
   lng: number | null;
+  /** Tracker's report counter (8 bits on Astra Protocol X: wraps 255 -> 0). Orders reports within one second. */
+  seq?: number | null;
+  /** raw_reason_flags: why the tracker sent the report (journey start/stop etc.). */
+  flags?: number;
+  /** The tracker's own distance for the current journey (resets at each journey start). */
+  journeyKm?: number | null;
 };
 
 const num = (name: string, fallback: number) => {
@@ -80,7 +86,7 @@ export const TRIP_SETTINGS = {
   ignitionVoltage12: num('TRIP_IGNITION_VOLTAGE_12V', 13.2),
   ignitionVoltage24: num('TRIP_IGNITION_VOLTAGE_24V', 26.4),
 };
-const MAX_PATH_POINTS = 400;
+export const MAX_PATH_POINTS = 400;
 
 /** True when external voltage shows the engine running (alternator charging). */
 export function voltageSaysIgnition(voltage: number | null): boolean {
@@ -105,13 +111,13 @@ export function motionStateOf(r: Pick<TripReport, 'ignition' | 'voltage' | 'spee
   return ignitionOf(r).on ? 'idling' : 'stationary';
 }
 
-function validFix(r: TripReport): [number, number] | null {
+export function validFix(r: TripReport): [number, number] | null {
   if (r.lat === null || r.lng === null || !Number.isFinite(r.lat) || !Number.isFinite(r.lng)) return null;
   if (Math.abs(r.lat) > 90 || Math.abs(r.lng) > 180 || (r.lat === 0 && r.lng === 0)) return null;
   return [r.lat, r.lng];
 }
 
-function haversineKm(a: [number, number], b: [number, number]): number {
+export function haversineKm(a: [number, number], b: [number, number]): number {
   const R = 6371;
   const toRad = (d: number) => (d * Math.PI) / 180;
   const dLat = toRad(b[0] - a[0]);
@@ -120,7 +126,7 @@ function haversineKm(a: [number, number], b: [number, number]): number {
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
-function downsample<T>(items: T[], max: number): T[] {
+export function downsample<T>(items: T[], max: number): T[] {
   if (items.length <= max) return items;
   const step = (items.length - 1) / (max - 1);
   return Array.from({ length: max }, (_, i) => items[Math.round(i * step)]);

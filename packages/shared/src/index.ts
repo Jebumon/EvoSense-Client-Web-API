@@ -94,7 +94,14 @@ export type DeviceSettings = {
   /** Legacy: derived from unitSystem (metric = km/h, imperial = mi/h). */
   speedUnit: SpeedUnit;
   unitSystem?: UnitSystem;
+  /**
+   * How trips are found: 'system' (default) from movement, ignition and stops; 'device' from the
+   * tracker's own journey start/stop reports (Astra Protocol X trackers).
+   */
+  tripMode?: TripMode;
 };
+
+export type TripMode = 'system' | 'device';
 
 export type FleetDevice = {
   id: string;

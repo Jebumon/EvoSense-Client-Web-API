@@ -1,6 +1,13 @@
 import type { D1Like, DeviceRecord } from '../types';
 import { getTrackerSchema, getTrackerTripReports, resolveTrackerId } from './trackerDeviceService';
-import { computeTrips, type DeviceTrip, type TripEndReason, type TripIdlePeriod, type TripTrigger } from './tripService';
+import { computeTrips, type DeviceTrip, type TripEndReason, type TripIdlePeriod, type TripReport, type TripTrigger } from './tripService';
+import { computeJourneyTrips } from './tripJourneyService';
+import { getDeviceTripMode, type TripMode } from './deviceSettingsService';
+
+/** Trips from reports, the way the device's trip mode says. */
+export function computeTripsFor(mode: TripMode, deviceId: string, reports: TripReport[], now = Date.now()): DeviceTrip[] {
+  return mode === 'device' ? computeJourneyTrips(deviceId, reports, now) : computeTrips(deviceId, reports, now);
+}
 
 /**
  * Stores trips in MySQL (`trips` + `trip_idle_periods`, next to the tracker's tables).
@@ -213,8 +220,8 @@ export async function syncDeviceTrips(db: D1Like, device: DeviceRecord, force = 
     const lastEnd = last[0]?.last_end ? Date.parse(iso(last[0].last_end)) : null;
     const from = lastEnd !== null && Number.isFinite(lastEnd) ? lastEnd + 1 : now - BACKFILL_MS;
 
-    const reports = await getTrackerTripReports(db, device, from, now);
-    const trips = computeTrips(device.id, reports, now);
+    const [reports, mode] = await Promise.all([getTrackerTripReports(db, device, from, now), getDeviceTripMode(db, device.id)]);
+    const trips = computeTripsFor(mode, device.id, reports, now);
 
     for (const trip of [...trips].reverse()) {
       await upsertTrip(db, q, trackerId, device.imei ?? null, trip);
@@ -240,6 +247,23 @@ export async function syncDeviceTrips(db: D1Like, device: DeviceRecord, force = 
   syncLocks.set(trackerId, job);
   await job;
   return true;
+}
+
+/**
+ * After the trip mode changes: drops the device's stored trips and rebuilds the last TRIP_BACKFILL_DAYS
+ * the new way. Older trips are not rebuilt.
+ */
+export async function rebuildDeviceTrips(db: D1Like, device: DeviceRecord): Promise<boolean> {
+  const { ok, q } = await ensureTripTables(db);
+  if (!ok || !q) return false;
+  const idText = await resolveTrackerId(db, q, device);
+  if (!idText) return false;
+  const trackerId = Number(idText);
+  const running = syncLocks.get(trackerId);
+  if (running) await running;
+  await run(db, `DELETE FROM ${q}.trips WHERE device_id = ?`, trackerId); // idle periods go with them (ON DELETE CASCADE)
+  lastSyncAt.delete(trackerId);
+  return syncDeviceTrips(db, device, true);
 }
 
 type TripRow = {
