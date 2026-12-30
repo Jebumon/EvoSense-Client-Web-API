@@ -1,7 +1,7 @@
 import type { AuthUser } from '@evosensefleet/shared';
 import type { D1Like, UserRecord } from '../types';
 import { getUserByEmail, getUserById, getUsers, saveUser } from '../repositories/userRepository';
-import { hashPassword } from '../utils/crypto';
+import { hashPassword, isPublishedPassword } from '../utils/crypto';
 import { countRows, savePayloadRow } from './payloadRows';
 import { ALL_PERMISSIONS } from './permissionService';
 
@@ -54,8 +54,8 @@ export async function ensureFirstSuperUser(db: D1Like, env: Record<string, strin
   const email = env.SUPER_USER_EMAIL?.trim();
   const password = env.SUPER_USER_PASSWORD;
   if (!email || !password) return 'skipped';
-  if (password.length < 8) {
-    console.warn('[super-user] SUPER_USER_PASSWORD must have at least 8 characters; no Super User created');
+  if (password.length < 8 || isPublishedPassword(password)) {
+    console.warn('[super-user] SUPER_USER_PASSWORD must have at least 8 characters and not be a published demo password; no Super User created');
     return 'failed';
   }
   const existing = getUserByEmail(email) ?? all.find((u) => u.email.toLowerCase() === email.toLowerCase());

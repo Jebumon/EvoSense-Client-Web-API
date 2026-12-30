@@ -6,13 +6,14 @@ import { getUser } from '../services/sessionService';
 import { hasPermission, sanitizePermissions } from '../services/permissionService';
 import { getUsers, saveUser, deleteUser, getUserById, getUserByEmail } from '../repositories/userRepository';
 import { getCompanyById } from '../repositories/companyRepository';
+import { clearAttempts } from '../services/signInLimiter';
 import { hashPassword } from '../utils/crypto';
 import { recordAuditEvent } from '../services/auditService';
 import { canAccessCompany, filterUsersFor, inScope } from '../services/companyService';
 import { deletePayloadRow, savePayloadRow } from '../services/payloadRows';
 import type { D1Like } from '../types';
 import { endUserSessions, refreshUserSessions } from '../services/presenceService';
-import { MIN_PASSWORD_LENGTH, passwordProblem, setPassword } from '../services/authService';
+import { passwordProblem, setPassword } from '../services/authService';
 import { SUPER_USER_COMPANY_ID, canManageUser, handOverSuperUsers, isLastSuperUser } from '../services/superUserService';
 import { validateEmail, validatePhone } from '../utils/validators';
 
@@ -60,7 +61,8 @@ export const createUserController = async (c: Context) => {
 
     if (!body.name?.trim()) return jsonResponse({ error: 'Name is required' }, 400);
     if (!body.email || !validateEmail(body.email)) return jsonResponse({ error: 'Valid email is required' }, 400);
-    if (!body.password || body.password.length < MIN_PASSWORD_LENGTH) return jsonResponse({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` }, 400);
+    const problem = passwordProblem(body.password);
+    if (!body.password || problem) return jsonResponse({ error: problem }, 400);
     if (!validatePhone(body.phone)) return jsonResponse({ error: 'Invalid phone number' }, 400);
     if (!ROLES.includes(body.role || '')) return jsonResponse({ error: 'Invalid role' }, 400);
     const superUser = body.role === 'super_user';
@@ -80,11 +82,14 @@ export const createUserController = async (c: Context) => {
     const notYours = granted.filter((permission) => !hasPermission(user, permission));
     if (notYours.length) return jsonResponse({ error: `You cannot give permissions you do not have yourself: ${notYours.join(', ')}.` }, 403);
 
+    const passwordHash = await hashPassword(body.password);
+    // Hashing takes a moment: check again that nobody took this email meanwhile.
+    if (getUserByEmail(body.email)) return jsonResponse({ error: 'Email already in use' }, 409);
     const newUser: UserRecord = {
       id: `u-${Date.now()}`,
       name: body.name.trim(),
       email: body.email,
-      passwordHash: hashPassword(body.password),
+      passwordHash,
       role: body.role as any,
       tenantId: targetTenantId,
       status: 'active',
@@ -203,6 +208,7 @@ export const setUserPasswordController = async (c: Context) => {
 
   const db = c.env?.DB as D1Like | undefined;
   if (!(await setPassword(db, target, body!.password as string))) return jsonResponse({ error: NOT_SAVED }, 503);
+  clearAttempts(target.email);
   await endUserSessions(db, target.id, 'password_changed');
   await recordAuditEvent(c, user, 'update', 'user', target.id, target.tenantId, `${user.name} set a new password for ${target.email}`);
   return jsonResponse({ ok: true });

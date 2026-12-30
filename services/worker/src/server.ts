@@ -16,6 +16,7 @@ import { getDevicesFromDb } from './services/dbReadService';
 import { startDeviceProcessorJob } from './services/deviceProcessor';
 import { importOldEvents } from './services/auditService';
 import { startRetentionJob } from './services/retentionService';
+import { disablePublishedPasswords, upgradeOldPasswords } from './services/passwordUpgradeService';
 import { ensureFirstSuperUser } from './services/superUserService';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -38,6 +39,7 @@ async function bootstrap() {
     await hydrateStateIfNeeded(mockContext);
     console.log('✅ Initial database state hydrated successfully');
     await ensureFirstSuperUser(mockContext.env.DB);
+    await disablePublishedPasswords(mockContext.env.DB);
     await importOldEvents(mockContext.env.DB);
     startRetentionJob(mockContext.env.DB);
   } catch (err) {
@@ -56,6 +58,8 @@ async function bootstrap() {
       console.log('---------------------------------------------------------');
     }
   );
+
+  upgradeOldPasswords(getDatabaseAdapter()).catch((err) => console.warn('⚠️ Old passwords not strengthened:', err));
 
   // Keep the trips table current (creates it on first run). Failures only log; the API keeps serving.
   try {

@@ -11,6 +11,7 @@ import systemRoutes from '../src/routes/system';
 import userRoutes from '../src/routes/users';
 import { hasPermission, sanitizePermissions } from '../src/services/permissionService';
 import { touchSession } from '../src/services/presenceService';
+import { resetLimiter } from '../src/services/signInLimiter';
 import { ensureFirstSuperUser } from '../src/services/superUserService';
 import { hashPassword } from '../src/utils/crypto';
 
@@ -55,8 +56,9 @@ app.route('/api/users', userRoutes);
 app.route('/api/system', systemRoutes);
 
 const PASSWORD = 'first-pass-1';
+const PASSWORD_HASH = await hashPassword(PASSWORD);
 function addUser(id: string, role: UserRole, over: Partial<UserRecord> = {}) {
-  const user = { id, name: id, email: `${id}@example.test`, role, tenantId: 'company-parent', status: 'active', createdAt: '', permissions: sanitizePermissions([], role), passwordHash: hashPassword(PASSWORD), ...over } as UserRecord;
+  const user = { id, name: id, email: `${id}@example.test`, role, tenantId: 'company-parent', status: 'active', createdAt: '', permissions: sanitizePermissions([], role), passwordHash: PASSWORD_HASH, ...over } as UserRecord;
   users.set(id, user);
   store.userRows.set(id, JSON.stringify(user));
   return user;
@@ -69,6 +71,7 @@ const signIn = async (id: string, password = PASSWORD) => (await call('POST', '/
 
 beforeEach(() => {
   store = fakeDb();
+  resetLimiter();
   users.clear();
   sessions.clear();
   companies.clear();

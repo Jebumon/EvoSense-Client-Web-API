@@ -152,5 +152,6 @@ test('a new database starts with the parent company and no demo data; the first 
   store.state.failing = true;
   assert.equal(await ensureFirstSuperUser(store.db, env), 'skipped');
   store.state.failing = false;
+  assert.equal(await ensureFirstSuperUser(store.db, { ...env, SUPER_USER_PASSWORD: 'admin123' }), 'failed');
   assert.equal(await ensureFirstSuperUser(store.db, env), 'created');
 });

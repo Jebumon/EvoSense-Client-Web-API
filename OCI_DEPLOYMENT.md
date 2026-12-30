@@ -137,7 +137,7 @@ curl -s http://localhost:3000/api/overview
 # 2. Login Endpoint
 curl -X POST http://localhost:3000/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"admin@evosensefleet.com","password":"admin123"}'
+  -d '{"email":"you@example.com","password":"your-password"}'
 
 # 3. Post Telemetry Event (IoT Device)
 curl -X POST http://localhost:3000/api/telemetry/device \
@@ -147,11 +147,6 @@ curl -X POST http://localhost:3000/api/telemetry/device \
 
 ---
 
-## 🔑 Demo Admin Credentials
+## 🔑 First Super User
 
-- **Admin Email**: `admin@evosensefleet.com`
-- **Admin Password**: `admin123`
-- **Manager Email**: `manager@evosensefleet.com`
-- **Manager Password**: `manager123`
-- **Operator Email**: `operator@evosensefleet.com`
-- **Operator Password**: `operator123`
+Set `SUPER_USER_EMAIL` and `SUPER_USER_PASSWORD` in `.env` before the first start. Sign in, change the password in the app, then remove both lines.

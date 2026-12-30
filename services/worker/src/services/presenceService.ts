@@ -25,7 +25,7 @@ const activity = new Map<string, Activity>();
 /** Names a session without giving away its token. */
 export const sessionId = (token: string) => bytesToHex(sha256(token)).slice(0, 24);
 
-const isLocalAddress = (ip: string) => /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|f[cd])/i.test(ip);
+export const isLocalAddress = (ip: string) => /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|f[cd])/i.test(ip);
 
 /**
  * The caller's address. Proxy headers are believed only when the request came from our own proxy (a local
