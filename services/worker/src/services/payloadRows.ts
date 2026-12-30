@@ -1,6 +1,6 @@
 import type { D1Like } from '../types';
 
-type PayloadTable = 'drivers' | 'assets' | 'users' | 'companies';
+type PayloadTable = 'devices' | 'alerts' | 'drivers' | 'assets' | 'users' | 'companies';
 
 /**
  * The database adapter reports a failed statement as success, so these helpers read the row back and
@@ -16,6 +16,12 @@ export async function savePayloadRow(db: D1Like, table: PayloadTable, id: string
     .run();
   const row = await db.prepare(`SELECT payload FROM ${table} WHERE id = ?`).bind(id).first<{ payload: string }>();
   return row?.payload === json;
+}
+
+/** Rows in a table, or null when the database did not answer. */
+export async function countRows(db: D1Like, table: 'companies' | 'users'): Promise<number | null> {
+  const row = await db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).bind().first<{ count: number | string }>();
+  return row ? Number(row.count) : null;
 }
 
 /** Deletes one payload row; true when the row is gone afterwards. */

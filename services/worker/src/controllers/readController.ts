@@ -22,10 +22,10 @@ import {
 } from '../services/companyService';
 import { getCompaniesFromDb, getDevicesFromDb, getDriversFromDb, getAssetsFromDb, getAlertsFromDb } from '../services/dbReadService';
 import { getCompanyById } from '../repositories/companyRepository';
-import { persistStateIfEnabled } from '../services/persistenceService';
 import { saveAsset, getAssetById, deleteAsset } from '../repositories/deviceRepository';
 import { attachAssetsToDevices, checkAssetDeviceLink, enrichAssetsWithDevices } from '../services/assetDeviceService';
 import { listAuditEvents, recordAuditEvent } from '../services/auditService';
+import { savePayloadRow } from '../services/payloadRows';
 import type { D1Like } from '../types';
 import { newestFirst, readPage, slicePage } from '../utils/paging';
 import { decorateAssets } from '../services/assetDecorator';
@@ -190,8 +190,9 @@ export const createAssetController = async (c: Context) => {
       tenantId: targetTenantId,
     };
 
+    const db = c.env?.DB as D1Like | undefined;
+    if (db && !(await savePayloadRow(db, 'assets', asset.id, asset))) return jsonResponse({ error: 'The database did not save this asset. Try again.' }, 503);
     saveAsset(asset);
-    await persistStateIfEnabled(c);
     await recordAuditEvent(c, user, 'create', 'asset', asset.id, asset.tenantId, `${user.name} created asset ${asset.name}`);
 
     return jsonResponse(asset, 201);

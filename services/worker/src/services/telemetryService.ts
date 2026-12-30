@@ -1,6 +1,6 @@
 import type { Context } from 'hono';
-import type { Company, DeviceTelemetryEvent, DeviceJourneyEvent } from '@evosensefleet/shared';
-import type { DeviceRecord } from '../types';
+import type { Company, DeviceTelemetryEvent, DeviceJourneyEvent, FleetAlert } from '@evosensefleet/shared';
+import type { D1Like, DeviceRecord } from '../types';
 import { jsonResponse } from '../utils/response';
 import { getUser } from './sessionService';
 import { hasPermission } from './permissionService';
@@ -8,12 +8,12 @@ import { getDeviceById, saveDevice } from '../repositories/deviceRepository';
 import { getCompanyById, saveCompany } from '../repositories/companyRepository';
 import { saveDeviceEventHistory, getDeviceEventHistory } from '../repositories/eventRepository';
 import { createAlert } from './alertService';
-import { persistStateIfEnabled } from './persistenceService';
+import { savePayloadRow } from './payloadRows';
 
 const STOCK_COMPANY_ID = 'company-stock';
 const PARENT_COMPANY_ID = 'company-parent';
 
-function createStockCompanyIfMissing(): Company {
+async function createStockCompanyIfMissing(db: D1Like | undefined): Promise<Company> {
   let company = getCompanyById(STOCK_COMPANY_ID);
   if (!company) {
     company = {
@@ -23,6 +23,7 @@ function createStockCompanyIfMissing(): Company {
       status: 'active',
       createdAt: new Date().toISOString(),
     };
+    if (db) await savePayloadRow(db, 'companies', company.id, company);
     saveCompany(company);
   }
   return company;
@@ -105,6 +106,18 @@ function buildJourneyEvent(device: DeviceRecord, body: DeviceTelemetryEvent): De
   };
 }
 
+/** Saves only what this report changed. */
+async function saveTelemetry(c: Context, device: DeviceRecord, alert: FleetAlert | null) {
+  const db = c.env?.DB as D1Like | undefined;
+  if (!db) return;
+  await savePayloadRow(db, 'devices', device.id, device);
+  if (alert) await savePayloadRow(db, 'alerts', alert.id, alert);
+  await db
+    .prepare('REPLACE INTO device_events (device_id, payload, updated_at) VALUES (?, ?, ?)')
+    .bind(device.id, JSON.stringify(getDeviceEventHistory(device.id)), new Date().toISOString())
+    .run();
+}
+
 export const postTelemetry = async (c: Context) => {
   const user = getUser(c);
   if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
@@ -124,7 +137,7 @@ export const postTelemetry = async (c: Context) => {
   const history = getDeviceEventHistory(device.id);
   saveDeviceEventHistory(device.id, [journeyEvent, ...history].slice(0, 200));
   const alert = createAlert(device.id, body);
-  await persistStateIfEnabled(c);
+  await saveTelemetry(c, device, alert);
   return jsonResponse({ ok: true, receivedAt: new Date().toISOString(), alert });
 };
 
@@ -132,7 +145,7 @@ export const postDeviceTelemetry = async (c: Context) => {
   const body = await c.req.json<DeviceTelemetryEvent>();
   if (!body.deviceId) return jsonResponse({ error: 'Device ID is required' }, 400);
 
-  const stockCompany = createStockCompanyIfMissing();
+  const stockCompany = await createStockCompanyIfMissing(c.env?.DB as D1Like | undefined);
   let device: DeviceRecord | undefined = getDeviceById(body.deviceId);
   const createdDevice = !device;
   if (!device) {
@@ -147,6 +160,6 @@ export const postDeviceTelemetry = async (c: Context) => {
   const history = getDeviceEventHistory(device.id);
   saveDeviceEventHistory(device.id, [journeyEvent, ...history].slice(0, 200));
   const alert = createAlert(device.id, body);
-  await persistStateIfEnabled(c);
+  await saveTelemetry(c, device, alert);
   return jsonResponse({ ok: true, receivedAt: new Date().toISOString(), createdDevice, alert });
 };

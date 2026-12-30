@@ -12,7 +12,6 @@ import { getAssetsFromDb, getDevicesFromDb, getDriversFromDb } from '../services
 import { recordAuditEvent } from '../services/auditService';
 import { savePayloadRow } from '../services/payloadRows';
 import type { D1Like } from '../types';
-import { persistStateIfEnabled } from '../services/persistenceService';
 
 export const getCompaniesController = async (c: Context) => {
   const user = getUser(c);
@@ -68,8 +67,9 @@ export const createCompanyController = async (c: Context) => {
       createdAt: new Date().toISOString(),
     };
 
+    const db = c.env?.DB as D1Like | undefined;
+    if (db && !(await savePayloadRow(db, 'companies', company.id, company))) return jsonResponse({ error: 'The database did not save this company. Try again.' }, 503);
     saveCompany(company);
-    await persistStateIfEnabled(c);
     await recordAuditEvent(c, user, 'create', 'company', company.id, company.parentCompanyId ?? user.tenantId, `${user.name} created company ${company.name}`);
 
     return jsonResponse(company, 201);

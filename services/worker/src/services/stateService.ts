@@ -14,22 +14,13 @@ import { users } from '../repositories/userRepository';
 import { devices, drivers, assets } from '../repositories/deviceRepository';
 import { alerts, fleetEvents, deviceEventHistory } from '../repositories/eventRepository';
 import { sessions } from '../repositories/authRepository';
-import { initializeDatabase } from './seedService';
+import { countRows, savePayloadRow } from './payloadRows';
 import { cleanupExpiredSessions, revokedTokens } from './sessionService';
 
 const PARENT_COMPANY_ID = 'company-parent';
 
 export function isRelationalPersistenceEnabled(): boolean {
   return true;
-}
-
-export async function ensureStateTable(db: D1Like) {
-  const sql = 'CREATE TABLE IF NOT EXISTS app_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updated_at TEXT NOT NULL);';
-  if (db.exec) {
-    await db.exec(sql);
-    return;
-  }
-  await db.prepare(sql).bind().run();
 }
 
 async function ensureRelationalTables(db: D1Like) {
@@ -72,19 +63,29 @@ async function getAppStatePayload(db: D1Like): Promise<PersistedState | null> {
   }
 }
 
+const parentCompany = (): Company => ({
+  id: PARENT_COMPANY_ID,
+  name: 'EvoSenseFleet',
+  parentCompanyId: null,
+  status: 'active',
+  createdAt: new Date().toISOString(),
+});
+
 async function hydrateRelationalState(db: D1Like) {
   await ensureRelationalTables(db);
 
-  const countRow = await db.prepare('SELECT COUNT(*) AS count FROM companies').bind().first<{ count: number }>();
-  const companiesCount = countRow?.count ?? 0;
-  if (companiesCount === 0) {
+  // Only a database that really answers "nothing here" is new. A failed read must never be taken for an empty
+  // one: that used to bring back deleted users and assets.
+  if ((await countRows(db, 'companies')) === 0 && (await countRows(db, 'users')) === 0) {
     const existingState = await getAppStatePayload(db);
     if (existingState) {
       restoreState(existingState);
-      await persistRelationalState(db, existingState);
+      await persistRelationalState(db, snapshotState());
       cleanupExpiredSessions();
       return;
     }
+    const parent = parentCompany();
+    await savePayloadRow(db, 'companies', parent.id, parent);
   }
 
   // Read everything first and swap it in without waiting in between, so that a request running at the
@@ -97,6 +98,9 @@ async function hydrateRelationalState(db: D1Like) {
   const alertRows = await loadRelationalRows(db, 'SELECT payload FROM alerts');
   const deviceEventRows = await loadRelationalRawRows<{ device_id: string; payload: string }>(db, 'SELECT device_id, payload FROM device_events');
   const sessionRows = await loadRelationalRawRows<{ token: string; payload: string; expires_at: string }>(db, 'SELECT token, payload, expires_at FROM sessions');
+
+  // Nobody can delete the last user, so no rows means the read failed: keep what we have.
+  if (userRows.length === 0 && users.size > 0) return;
 
   companies.clear();
   users.clear();
@@ -181,12 +185,7 @@ async function hydrateRelationalState(db: D1Like) {
     }
   }
 
-  if (users.size === 0) {
-    initializeDatabase();
-    await persistRelationalState(db, snapshotState());
-  } else {
-    cleanupExpiredSessions();
-  }
+  cleanupExpiredSessions();
 }
 
 export function snapshotState(): PersistedState {
@@ -232,6 +231,7 @@ export function restoreState(payload: PersistedState) {
   ensureDefaultCompanies();
 }
 
+/** Writes everything; only for moving the old single-row state into tables. Elsewhere save just the rows that changed. */
 export async function persistRelationalState(db: D1Like, state: PersistedState) {
   await ensureRelationalTables(db);
 
@@ -284,19 +284,6 @@ export async function persistRelationalState(db: D1Like, state: PersistedState) 
   }
 }
 
-export async function persistStateIfEnabled(c: Context) {
-  const db = c.env?.DB as D1Like | undefined;
-  if (!db) return;
-
-  if (isRelationalPersistenceEnabled()) {
-    await persistRelationalState(db, snapshotState());
-    return;
-  }
-
-  await ensureStateTable(db);
-  await db.prepare('UPDATE app_state SET payload = ?, updated_at = ? WHERE id = 1').bind(JSON.stringify(snapshotState()), new Date().toISOString()).run();
-}
-
 export async function hydrateStateIfNeeded(c: Context) {
   const db = c.env?.DB as D1Like | undefined;
   if (!db) return;
@@ -326,22 +313,5 @@ function restoreDeviceJourneyHistory(payload?: Record<string, unknown[]>) {
 }
 
 function ensureDefaultCompanies() {
-  if (!companies.has(PARENT_COMPANY_ID)) {
-    companies.set(PARENT_COMPANY_ID, {
-      id: PARENT_COMPANY_ID,
-      name: 'EvoSenseFleet',
-      parentCompanyId: null,
-      status: 'active',
-      createdAt: new Date().toISOString(),
-    });
-  }
-  if (!companies.has('company-child-1')) {
-    companies.set('company-child-1', {
-      id: 'company-child-1',
-      name: 'North Logistics',
-      parentCompanyId: PARENT_COMPANY_ID,
-      status: 'active',
-      createdAt: new Date().toISOString(),
-    });
-  }
+  if (!companies.has(PARENT_COMPANY_ID)) companies.set(PARENT_COMPANY_ID, parentCompany());
 }
