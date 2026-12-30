@@ -80,7 +80,7 @@ test('update asset: settings are saved to the asset row only', async () => {
   assert.equal(assets[0].name, 'Cold truck');
   assert.equal(assets[0].status, 'maintenance');
   assert.equal(assets[0].value, 2500);
-  assert.deepEqual(writes.map((w) => w.sql.split(' ').slice(0, 3).join(' ')), ['INSERT INTO assets']);
+  assert.deepEqual(writes.map((w) => w.sql.split(' ').slice(0, 3).join(' ')), ['INSERT INTO assets', 'INSERT INTO fleet_app_events']);
 });
 
 test('update asset: bad status, empty name and bad value are 400', async () => {

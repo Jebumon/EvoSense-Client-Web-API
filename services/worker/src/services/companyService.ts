@@ -162,8 +162,3 @@ export function filterEventsFor(user: AuthUser, requestedCompanyId?: string) {
   const scope = getCompanyScopeForRequest(user, requestedCompanyId);
   return fleetEvents.filter((event) => scope.has(event.tenantId));
 }
-
-export function filterEventsForList(user: AuthUser, requestedCompanyId: string | undefined, companiesList: Company[], eventsList: FleetEvent[]) {
-  const scope = getCompanyScopeForRequestFromList(user, requestedCompanyId, companiesList);
-  return eventsList.filter((event) => scope.has(event.tenantId));
-}

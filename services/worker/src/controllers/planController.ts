@@ -2,6 +2,7 @@ import type { Context } from 'hono';
 import type { AuthUser, DevicePlan, PlanCatalogItem, PlanOrder } from '@evosensefleet/shared';
 import type { D1Like, DeviceRecord } from '../types';
 import { jsonResponse } from '../utils/response';
+import { recordAuditEvent } from '../services/auditService';
 import { getUser } from '../services/sessionService';
 import { hasPermission } from '../services/permissionService';
 import { filterDevicesForList, isParentUser } from '../services/companyService';
@@ -70,6 +71,7 @@ export const createCatalogController = async (c: Context) => {
   const item = parseCatalog(await c.req.json<Record<string, unknown>>().catch(() => null));
   if (typeof item === 'string') return jsonResponse({ error: item }, 400);
   if (!(await saveCatalogItem(s.db, item))) return jsonResponse({ error: 'Could not save; is the database reachable?' }, 503);
+  await recordAuditEvent(c, s.user, 'create', 'plan', item.id, s.user.tenantId, `${s.user.name} created plan ${item.name}`);
   return jsonResponse(item, 201);
 };
 
@@ -82,6 +84,7 @@ export const updateCatalogController = async (c: Context) => {
   const item = parseCatalog(await c.req.json<Record<string, unknown>>().catch(() => null), existing);
   if (typeof item === 'string') return jsonResponse({ error: item }, 400);
   if (!(await saveCatalogItem(s.db, item))) return jsonResponse({ error: 'Could not save; is the database reachable?' }, 503);
+  await recordAuditEvent(c, s.user, 'update', 'plan', item.id, s.user.tenantId, `${s.user.name} updated plan ${item.name}`);
   return jsonResponse(item);
 };
 
@@ -92,6 +95,7 @@ export const deleteCatalogController = async (c: Context) => {
   const existing = (await listCatalog(s.db)).find((p) => p.id === c.req.param('id'));
   if (!existing) return jsonResponse({ error: 'Plan not found' }, 404);
   if (!(await deleteCatalogItem(s.db, existing.id))) return jsonResponse({ error: 'The database did not delete this plan' }, 500);
+  await recordAuditEvent(c, s.user, 'delete', 'plan', existing.id, s.user.tenantId, `${s.user.name} deleted plan ${existing.name}`);
   return jsonResponse({ ok: true });
 };
 
@@ -115,6 +119,7 @@ export const setDevicePlanController = async (c: Context) => {
   const existing = (await listDevicePlans(s.db)).get(device.id);
   const plan: DevicePlan = { deviceId: device.id, tenantId: device.tenantId, planName, startedAt: (body?.startedAt as string | undefined) ?? existing?.startedAt ?? todayStr(), expiresAt: body!.expiresAt as string, updatedAt: new Date().toISOString() };
   if (!(await saveDevicePlan(s.db, plan))) return jsonResponse({ error: 'Could not save; is the database reachable?' }, 503);
+  await recordAuditEvent(c, s.user, 'update', 'plan', device.id, device.tenantId, `${s.user.name} set the validity of ${device.name} to ${plan.expiresAt} (${plan.planName})`);
   return jsonResponse(summarise(device, plan));
 };
 
@@ -155,9 +160,12 @@ export const createOrderController = async (c: Context) => {
   };
   if (body?.approve === true && isHq(s.user)) {
     const done = await approve(s.db, order, s.user, typeof body.paymentRef === 'string' ? body.paymentRef : undefined, device);
-    return typeof done === 'string' ? jsonResponse({ error: done }, 503) : jsonResponse(done, 201);
+    if (typeof done === 'string') return jsonResponse({ error: done }, 503);
+    await recordAuditEvent(c, s.user, 'create', 'plan', order.id, order.tenantId, `${s.user.name} added ${plan.name} to ${device.name}`);
+    return jsonResponse(done, 201);
   }
   if (!(await saveOrder(s.db, order))) return jsonResponse({ error: 'Could not save; is the database reachable?' }, 503);
+  await recordAuditEvent(c, s.user, 'create', 'plan', order.id, order.tenantId, `${s.user.name} requested ${plan.name} for ${device.name}`);
   return jsonResponse(order, 201);
 };
 
@@ -192,7 +200,9 @@ export const approveOrderController = async (c: Context) => {
   if (order instanceof Response) return order;
   const body = await c.req.json<{ paymentRef?: unknown }>().catch(() => ({}) as { paymentRef?: unknown });
   const done = await approve(s.db, order, s.user, typeof body.paymentRef === 'string' ? body.paymentRef : undefined, { id: order.deviceId, tenantId: order.tenantId });
-  return typeof done === 'string' ? jsonResponse({ error: done }, 503) : jsonResponse(done);
+  if (typeof done === 'string') return jsonResponse({ error: done }, 503);
+  await recordAuditEvent(c, s.user, 'update', 'plan', order.id, order.tenantId, `${s.user.name} approved ${order.planName} for ${order.deviceName}`);
+  return jsonResponse(done);
 };
 
 /** POST /api/plans/orders/:id/reject { note? } — HQ. */
@@ -205,6 +215,7 @@ export const rejectOrderController = async (c: Context) => {
   const body = await c.req.json<{ note?: unknown }>().catch(() => ({}) as { note?: unknown });
   const rejected: PlanOrder = { ...order, status: 'rejected', decidedBy: { id: s.user.id, name: s.user.name }, decidedAt: new Date().toISOString(), ...(typeof body.note === 'string' && body.note ? { note: body.note.slice(0, 300) } : {}) };
   if (!(await saveOrder(s.db, rejected))) return jsonResponse({ error: 'Could not save; is the database reachable?' }, 503);
+  await recordAuditEvent(c, s.user, 'update', 'plan', order.id, order.tenantId, `${s.user.name} rejected ${order.planName} for ${order.deviceName}`);
   return jsonResponse(rejected);
 };
 
@@ -217,5 +228,6 @@ export const cancelOrderController = async (c: Context) => {
   if (order.requestedBy.id !== s.user.id && !isHq(s.user)) return jsonResponse({ error: 'Only the person who asked can cancel this request' }, 403);
   const cancelled: PlanOrder = { ...order, status: 'cancelled', decidedBy: { id: s.user.id, name: s.user.name }, decidedAt: new Date().toISOString() };
   if (!(await saveOrder(s.db, cancelled))) return jsonResponse({ error: 'Could not save; is the database reachable?' }, 503);
+  await recordAuditEvent(c, s.user, 'update', 'plan', order.id, order.tenantId, `${s.user.name} cancelled the request for ${order.planName} for ${order.deviceName}`);
   return jsonResponse(cancelled);
 };

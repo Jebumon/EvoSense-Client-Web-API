@@ -120,6 +120,15 @@ const TABLE_SQL = [
     updated_at VARCHAR(40) NOT NULL,
     INDEX idx_fleet_push_tokens_user (user_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  // Who did what in the app (the Events page).
+  `CREATE TABLE IF NOT EXISTS fleet_app_events (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    tenant_id VARCHAR(128) NOT NULL,
+    payload LONGTEXT NOT NULL,
+    created_at VARCHAR(40) NOT NULL,
+    INDEX idx_fleet_app_events_tenant (tenant_id, created_at),
+    INDEX idx_fleet_app_events_time (created_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   // Alerts raised from tracker reports (shown on the Alerts page).
   `CREATE TABLE IF NOT EXISTS fleet_alerts (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,

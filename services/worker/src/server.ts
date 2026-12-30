@@ -14,6 +14,7 @@ import { hydrateStateIfNeeded } from './services/stateService';
 import { startTripSyncJob } from './services/tripStoreService';
 import { getDevicesFromDb } from './services/dbReadService';
 import { startDeviceProcessorJob } from './services/deviceProcessor';
+import { importOldEvents } from './services/auditService';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -34,6 +35,7 @@ async function bootstrap() {
   try {
     await hydrateStateIfNeeded(mockContext);
     console.log('✅ Initial database state hydrated successfully');
+    await importOldEvents(mockContext.env.DB);
   } catch (err) {
     console.warn('⚠️ Warning: Initial database hydration notice:', err);
   }

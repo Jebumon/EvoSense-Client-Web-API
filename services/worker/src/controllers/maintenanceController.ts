@@ -2,6 +2,7 @@ import type { Context } from 'hono';
 import type { MaintenanceInput, MaintenanceRecord } from '@evosensefleet/shared';
 import type { D1Like } from '../types';
 import { jsonResponse } from '../utils/response';
+import { recordAuditEvent } from '../services/auditService';
 import { visibleAsset } from './readController';
 import { getOdometers } from '../services/odometerService';
 import { applyMaintenanceInput, deleteMaintenance, listMaintenance, markDone, newMaintenanceId, saveMaintenance, validDate, withStatus } from '../services/maintenanceService';
@@ -33,6 +34,7 @@ export const createMaintenanceController = async (c: Context) => {
   const record = applyMaintenanceInput(base, body);
   if (typeof record === 'string') return jsonResponse({ error: record }, 400);
   if (!(await saveMaintenance(scope.db, record))) return jsonResponse({ error: 'Could not save; is the database reachable?' }, 503);
+  await recordAuditEvent(c, scope.user, 'create', 'maintenance', record.id, scope.asset.tenantId, `${scope.user.name} added maintenance "${record.name}" to ${scope.asset.name}`);
   return jsonResponse(withStatus(record, (await getOdometers(scope.db)).get(scope.asset.id)), 201);
 };
 
@@ -50,6 +52,7 @@ export const updateMaintenanceController = async (c: Context) => {
   if (typeof record === 'string') return jsonResponse({ error: record }, 400);
   record.updatedAt = new Date().toISOString();
   if (!(await saveMaintenance(scope.db, record))) return jsonResponse({ error: 'Could not save; is the database reachable?' }, 503);
+  await recordAuditEvent(c, scope.user, 'update', 'maintenance', record.id, scope.asset.tenantId, `${scope.user.name} updated maintenance "${record.name}" of ${scope.asset.name}`);
   return jsonResponse(withStatus(record, (await getOdometers(scope.db)).get(scope.asset.id)));
 };
 
@@ -79,6 +82,7 @@ export const completeMaintenanceController = async (c: Context) => {
   });
   done.updatedAt = new Date().toISOString();
   if (!(await saveMaintenance(scope.db, done))) return jsonResponse({ error: 'Could not save; is the database reachable?' }, 503);
+  await recordAuditEvent(c, scope.user, 'update', 'maintenance', done.id, scope.asset.tenantId, `${scope.user.name} marked maintenance "${done.name}" of ${scope.asset.name} as done`);
   return jsonResponse(withStatus(done, odometers.get(scope.asset.id)));
 };
 
@@ -89,5 +93,6 @@ export const deleteMaintenanceController = async (c: Context) => {
   const existing = await findRecord(c, scope.db, scope.asset.id);
   if (!existing) return jsonResponse({ error: 'Maintenance record not found' }, 404);
   if (!(await deleteMaintenance(scope.db, existing.id, scope.asset.id))) return jsonResponse({ error: 'The database did not delete this record' }, 500);
+  await recordAuditEvent(c, scope.user, 'delete', 'maintenance', existing.id, scope.asset.tenantId, `${scope.user.name} deleted maintenance "${existing.name}" of ${scope.asset.name}`);
   return jsonResponse({ ok: true });
 };

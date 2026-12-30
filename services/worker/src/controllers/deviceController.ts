@@ -10,7 +10,6 @@ import { getAssetsFromDb, getCompaniesFromDb, getDevicesFromDb, getDeviceFromDb,
 import { attachAssetsToDevices } from '../services/assetDeviceService';
 import { isRelationalPersistenceEnabled } from '../services/stateService';
 import { recordAuditEvent } from '../services/auditService';
-import { persistStateIfEnabled } from '../services/persistenceService';
 import { validateIMEI } from '../utils/validators';
 import { assignTrackerToCompany, toTrackerCustomerId, getTrackerActivityRows, getTrackerReportLog, getTrackerLatestProtocol, getTrackerReportTotals, getTrackerTripReports } from '../services/trackerDeviceService';
 import { buildActivityEvents, countActivity, decodeReasons, filterActivity, isActivityFilter } from '../services/deviceEventService';
@@ -282,8 +281,7 @@ export const createDeviceController = async (c: Context) => {
       : jsonResponse({ error: 'The device could not be saved; is the database reachable and may its user create tables?' }, 503);
   }
   await setDeviceUnitSystem(db, device.id, unitSystem);
-  recordAuditEvent(user, 'create', 'device', device.id, device.tenantId, `${user.name} created device ${device.name}`);
-  await persistStateIfEnabled(c);
+  await recordAuditEvent(c, user, 'create', 'device', device.id, device.tenantId, `${user.name} created device ${device.name}`);
 
   return jsonResponse(device, 201);
 };
@@ -324,7 +322,7 @@ export const updateDeviceController = async (c: Context) => {
   if (body.parameters && typeof body.parameters === 'object') updated.parameters = { ...updated.parameters, ...(body.parameters as object) } as DeviceRecord['parameters'];
 
   if (!(await updateAppDevice(db, updated))) return jsonResponse({ error: 'The device could not be saved' }, 503);
-  recordAuditEvent(user, 'update', 'device', updated.id, updated.tenantId, `${user.name} updated device ${updated.name}`);
+  await recordAuditEvent(c, user, 'update', 'device', updated.id, updated.tenantId, `${user.name} updated device ${updated.name}`);
   return jsonResponse((await getDeviceFromDb(db, updated.id)) ?? updated);
 };
 
@@ -333,7 +331,7 @@ export const deleteDeviceController = async (c: Context) => {
   if (scope instanceof Response) return scope;
   const { user, db, stored } = scope;
   if (!(await deleteAppDevice(db, stored.id))) return jsonResponse({ error: 'The database did not delete this device' }, 500);
-  recordAuditEvent(user, 'delete', 'device', stored.id, stored.tenantId, `${user.name} deleted device ${stored.name}`);
+  await recordAuditEvent(c, user, 'delete', 'device', stored.id, stored.tenantId, `${user.name} deleted device ${stored.name}`);
   return jsonResponse({ ok: true });
 };
 
@@ -373,6 +371,7 @@ export const createDeviceCommandController = async (c: Context) => {
   if (!row) return jsonResponse({ error: 'Could not queue the command; is the tracker database reachable?' }, 503);
   // The row itself records who queued what and when.
   console.log(`[commands] ${scope.user.email ?? scope.user.id} queued ${command} for ${scope.device.imei}`);
+  await recordAuditEvent(c, scope.user, 'create', 'command', scope.device.id, scope.device.tenantId, `${scope.user.name} sent command ${command} to ${scope.device.name}`);
   return jsonResponse({ command: row }, 201);
 };
 
@@ -385,6 +384,7 @@ export const cancelDeviceCommandController = async (c: Context) => {
   if (!(await cancelDeviceCommand(scope.db, scope.device, commandId))) {
     return jsonResponse({ error: 'Only a command that has not been sent yet can be cancelled' }, 409);
   }
+  await recordAuditEvent(c, scope.user, 'delete', 'command', scope.device.id, scope.device.tenantId, `${scope.user.name} cancelled a command to ${scope.device.name}`);
   return jsonResponse({ ok: true });
 };
 
@@ -425,9 +425,8 @@ export const assignDeviceCompanyController = async (c: Context) => {
   if (result === 'not-tracker') return jsonResponse({ error: 'Only trackers from the ingestion backend can be assigned' }, 400);
   if (result === 'unavailable') return jsonResponse({ error: 'Could not update the tracker; is the tracker database reachable?' }, 503);
 
-  // Not persisted as an app event: persisting app state writes payload rows into `devices`, which in
-  // this setup may be the ingestion table itself. The log line records who assigned what.
-  console.log(`[devices] ${user.email ?? user.id} assigned ${device.imei ?? device.id} (${device.id}) to ${companyId}`);
+  const companyName = companies.find((company) => company.id === companyId)?.name ?? companyId;
+  await recordAuditEvent(c, user, 'update', 'device', device.id, companyId, `${user.name} assigned device ${device.name} to ${companyName}`);
 
   return jsonResponse((await getDeviceFromDb(db, device.id)) ?? { ...device, tenantId: companyId, unassigned: false, trackerStatus: 'ACTIVE' });
 };
@@ -465,10 +464,14 @@ export const updateDeviceSettingsController = async (c: Context) => {
       return jsonResponse({ error: `This tracker (${protocol}) doesn't report journeys; use system trip detection` }, 400);
     }
   }
+
+  const changes: string[] = [];
   if (hasUnit && isUnitSystem(body.unitSystem) && !(await setDeviceUnitSystem(db, device.id, body.unitSystem))) {
     return jsonResponse({ error: 'Could not save the unit setting; is the database reachable?' }, 503);
   }
+  if (hasUnit) changes.push(`units to ${body.unitSystem === 'imperial' ? 'miles' : 'kilometres'}`);
   if (hasTripMode && isTripMode(body.tripMode)) {
+    changes.push(`trip detection to ${body.tripMode === 'device' ? 'by device' : 'by system'}`);
     const before = await getDeviceTripMode(db, device.id);
     if (!(await setDeviceTripMode(db, device, body.tripMode))) return jsonResponse({ error: 'Could not save the trip setting; is the database reachable?' }, 503);
     if (before !== body.tripMode) {
@@ -477,5 +480,6 @@ export const updateDeviceSettingsController = async (c: Context) => {
       console.log(`[devices] ${user.email ?? user.id} set trip mode of ${device.imei ?? device.id} to ${body.tripMode}`);
     }
   }
+  await recordAuditEvent(c, user, 'update', 'settings', device.id, device.tenantId, `${user.name} set ${changes.join(' and ')} for device ${device.name}`);
   return jsonResponse((await getDeviceFromDb(db, device.id)) ?? device);
 };

@@ -5,7 +5,6 @@ import type {
   DeviceJourneyEvent,
   Driver,
   FleetAlert,
-  FleetEvent,
 } from '@evosensefleet/shared';
 import type { DeviceRecord } from '../types';
 import { getTrackerDeviceEvents, getTrackerDevices, getTrackerSchema, mergeTrackerDevices } from './trackerDeviceService';
@@ -66,10 +65,6 @@ export async function getAssetsFromDb(db: D1Like): Promise<Asset[]> {
 export async function getAlertsFromDb(db: D1Like): Promise<FleetAlert[]> {
   const raised = await listFleetAlerts(db);
   return [...raised, ...(await queryPayloadRows<FleetAlert>(db, 'alerts'))];
-}
-
-export async function getEventsFromDb(db: D1Like): Promise<FleetEvent[]> {
-  return queryPayloadRows<FleetEvent>(db, 'events');
 }
 
 /** Journey events: live GPS history from the ingestion backend when available, else stored app events. */

@@ -87,16 +87,25 @@ async function hydrateRelationalState(db: D1Like) {
     }
   }
 
+  // Read everything first and swap it in without waiting in between, so that a request running at the
+  // same time never finds the state half empty.
+  const companyRows = await loadRelationalRows(db, 'SELECT payload FROM companies');
+  const userRows = await loadRelationalRows(db, 'SELECT payload FROM users');
+  const deviceRows = await loadRelationalRows(db, 'SELECT payload FROM devices');
+  const driverRows = await loadRelationalRows(db, 'SELECT payload FROM drivers');
+  const assetRows = await loadRelationalRows(db, 'SELECT payload FROM assets');
+  const alertRows = await loadRelationalRows(db, 'SELECT payload FROM alerts');
+  const deviceEventRows = await loadRelationalRawRows<{ device_id: string; payload: string }>(db, 'SELECT device_id, payload FROM device_events');
+  const sessionRows = await loadRelationalRawRows<{ token: string; payload: string; expires_at: string }>(db, 'SELECT token, payload, expires_at FROM sessions');
+
   companies.clear();
   users.clear();
   devices.clear();
   drivers.clear();
   assets.clear();
   deviceEventHistory.clear();
-  fleetEvents.length = 0;
   sessions.clear();
 
-  const companyRows = await loadRelationalRows(db, 'SELECT payload FROM companies');
   for (const row of companyRows) {
     try {
       const company = JSON.parse(row.payload) as Company;
@@ -106,7 +115,6 @@ async function hydrateRelationalState(db: D1Like) {
     }
   }
 
-  const userRows = await loadRelationalRows(db, 'SELECT payload FROM users');
   for (const row of userRows) {
     try {
       const user = JSON.parse(row.payload) as UserRecord;
@@ -116,7 +124,6 @@ async function hydrateRelationalState(db: D1Like) {
     }
   }
 
-  const deviceRows = await loadRelationalRows(db, 'SELECT payload FROM devices');
   for (const row of deviceRows) {
     try {
       const device = JSON.parse(row.payload) as DeviceRecord;
@@ -126,7 +133,6 @@ async function hydrateRelationalState(db: D1Like) {
     }
   }
 
-  const driverRows = await loadRelationalRows(db, 'SELECT payload FROM drivers');
   for (const row of driverRows) {
     try {
       const driver = JSON.parse(row.payload) as Driver;
@@ -136,7 +142,6 @@ async function hydrateRelationalState(db: D1Like) {
     }
   }
 
-  const assetRows = await loadRelationalRows(db, 'SELECT payload FROM assets');
   for (const row of assetRows) {
     try {
       const asset = JSON.parse(row.payload) as Asset;
@@ -146,7 +151,6 @@ async function hydrateRelationalState(db: D1Like) {
     }
   }
 
-  const alertRows = await loadRelationalRows(db, 'SELECT payload FROM alerts');
   alerts.splice(0, alerts.length, ...alertRows.map((row) => {
     try {
       return JSON.parse(row.payload) as FleetAlert;
@@ -155,16 +159,6 @@ async function hydrateRelationalState(db: D1Like) {
     }
   }).filter(Boolean) as FleetAlert[]);
 
-  const eventRows = await loadRelationalRows(db, 'SELECT payload FROM events');
-  fleetEvents.splice(0, fleetEvents.length, ...eventRows.map((row) => {
-    try {
-      return JSON.parse(row.payload) as FleetEvent;
-    } catch {
-      return null;
-    }
-  }).filter(Boolean) as FleetEvent[]);
-
-  const deviceEventRows = await loadRelationalRawRows<{ device_id: string; payload: string }>(db, 'SELECT device_id, payload FROM device_events');
   for (const row of deviceEventRows) {
     try {
       const payload = JSON.parse(row.payload) as DeviceJourneyEvent[];
@@ -176,7 +170,6 @@ async function hydrateRelationalState(db: D1Like) {
     }
   }
 
-  const sessionRows = await loadRelationalRawRows<{ token: string; payload: string; expires_at: string }>(db, 'SELECT token, payload, expires_at FROM sessions');
   for (const row of sessionRows) {
     try {
       const user = JSON.parse(row.payload) as AuthUser;
@@ -204,7 +197,6 @@ export function snapshotState(): PersistedState {
     drivers: Array.from(drivers.values()),
     assets: Array.from(assets.values()),
     alerts,
-    events: fleetEvents,
     deviceEvents: serializeDeviceJourneyHistory(),
     sessions: Array.from(sessions.entries()).map(([token, session]) => ({
       token,

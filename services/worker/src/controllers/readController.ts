@@ -19,14 +19,13 @@ import {
   filterCompaniesForList,
   filterDevicesForList,
   filterDriversForList,
-  filterEventsForList,
 } from '../services/companyService';
-import { getCompaniesFromDb, getDevicesFromDb, getDriversFromDb, getAssetsFromDb, getAlertsFromDb, getEventsFromDb } from '../services/dbReadService';
+import { getCompaniesFromDb, getDevicesFromDb, getDriversFromDb, getAssetsFromDb, getAlertsFromDb } from '../services/dbReadService';
 import { getCompanyById } from '../repositories/companyRepository';
 import { persistStateIfEnabled } from '../services/persistenceService';
 import { saveAsset, getAssetById, deleteAsset } from '../repositories/deviceRepository';
 import { attachAssetsToDevices, checkAssetDeviceLink, enrichAssetsWithDevices } from '../services/assetDeviceService';
-import { recordAuditEvent } from '../services/auditService';
+import { listAuditEvents, recordAuditEvent } from '../services/auditService';
 import type { D1Like } from '../types';
 import { newestFirst, readPage, slicePage } from '../utils/paging';
 import { decorateAssets } from '../services/assetDecorator';
@@ -145,7 +144,7 @@ export const setAssetDeviceController = async (c: Context) => {
     .bind(updated.id, JSON.stringify(updated), new Date().toISOString())
     .run();
   if (getAssetById(updated.id)) saveAsset(updated);
-  recordAuditEvent(user, 'update', 'asset', updated.id, updated.tenantId, device ? `${user.name} linked device ${device.name} to asset ${updated.name}` : `${user.name} removed the device from asset ${updated.name}`);
+  await recordAuditEvent(c, user, 'update', 'asset', updated.id, updated.tenantId, device ? `${user.name} linked device ${device.name} to asset ${updated.name}` : `${user.name} removed the device from asset ${updated.name}`);
 
   return jsonResponse((await decorateAssets(db, enrichAssetsWithDevices([updated], device ? [device] : []), device ? [device] : []))[0]);
 };
@@ -193,6 +192,7 @@ export const createAssetController = async (c: Context) => {
 
     saveAsset(asset);
     await persistStateIfEnabled(c);
+    await recordAuditEvent(c, user, 'create', 'asset', asset.id, asset.tenantId, `${user.name} created asset ${asset.name}`);
 
     return jsonResponse(asset, 201);
   } catch {
@@ -222,7 +222,7 @@ export const deleteAssetController = async (c: Context) => {
     return jsonResponse({ error: 'The database did not delete this asset. Check that its user may delete rows, then try again.' }, 500);
   }
   deleteAsset(asset.id);
-  recordAuditEvent(user, 'delete', 'asset', asset.id, asset.tenantId, `${user.name} deleted asset ${asset.name}`);
+  await recordAuditEvent(c, user, 'delete', 'asset', asset.id, asset.tenantId, `${user.name} deleted asset ${asset.name}`);
   return jsonResponse({ ok: true });
 };
 
@@ -246,8 +246,7 @@ export const getEventsController = async (c: Context) => {
 
   if (isRelationalPersistenceEnabled() && c.env?.DB) {
     const companies = await getCompaniesFromDb(c.env.DB);
-    const events = await getEventsFromDb(c.env.DB);
-    return jsonResponse(pageNewestFirst(c, filterEventsForList(scope.user, scope.companyId ?? undefined, companies, events)));
+    return jsonResponse(await listAuditEvents(c.env.DB, scope.user, scope.companyId, companies, readPage(c)));
   }
 
   return jsonResponse(pageNewestFirst(c, filterEventsFor(scope.user, scope.companyId)));
@@ -365,7 +364,8 @@ export const updateAssetController = async (c: Context) => {
     .bind(updated.id, JSON.stringify(updated), new Date().toISOString())
     .run();
   if (getAssetById(updated.id)) saveAsset(updated);
-  recordAuditEvent(
+  await recordAuditEvent(
+    c,
     user,
     'update',
     'asset',
@@ -412,6 +412,8 @@ export const setAssetOdometerController = async (c: Context) => {
   const unit: UnitSystem = (body?.unitSystem as UnitSystem | undefined) ?? current.unitSystem ?? 'metric';
   if (!(await setOdometer(db, asset.id, distanceToMeters(value, unit)))) return jsonResponse({ error: 'Could not save the odometer; is the database reachable?' }, 503);
 
+  await recordAuditEvent(c, scope.user, 'update', 'asset', asset.id, asset.tenantId, `${scope.user.name} set the odometer of ${asset.name} to ${value} ${unit === 'imperial' ? 'mi' : 'km'}`);
+
   return jsonResponse((await decorateAssets(db, enrichAssetsWithDevices([asset], devices), devices))[0]);
 };
 
@@ -433,5 +435,6 @@ export const setAssetNotificationSettingsController = async (c: Context) => {
   if (!(await saveAssetNotificationToggles(scope.db, scope.user.id, scope.asset.id, toggles))) {
     return jsonResponse({ error: 'Could not save the notification settings; is the database reachable?' }, 503);
   }
+  await recordAuditEvent(c, scope.user, 'update', 'settings', scope.asset.id, scope.asset.tenantId, `${scope.user.name} changed their notification settings for ${scope.asset.name}`);
   return jsonResponse({ assetId: scope.asset.id, events: toggles });
 };

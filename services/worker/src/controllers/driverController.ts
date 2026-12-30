@@ -62,7 +62,7 @@ export const createDriverController = async (c: Context) => {
     return jsonResponse({ error: 'The database did not save the driver. Check the server log and that its user may write to the drivers table.' }, 500);
   }
   driverStore.set(driver.id, driver);
-  recordAuditEvent(user, 'create', 'driver', driver.id, driver.tenantId, `${user.name} created driver ${driver.name}`);
+  await recordAuditEvent(c, user, 'create', 'driver', driver.id, driver.tenantId, `${user.name} created driver ${driver.name}`);
   return jsonResponse(driver, 201);
 };
 
@@ -93,7 +93,7 @@ export const deleteDriverController = async (c: Context) => {
     if (assetStore.has(updated.id)) assetStore.set(updated.id, updated);
   }
 
-  recordAuditEvent(user, 'delete', 'driver', driver.id, driver.tenantId, `${user.name} deleted driver ${driver.name}`);
+  await recordAuditEvent(c, user, 'delete', 'driver', driver.id, driver.tenantId, `${user.name} deleted driver ${driver.name}`);
   return jsonResponse({ ok: true, assetsUpdated: freed.length });
 };
 

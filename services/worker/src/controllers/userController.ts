@@ -73,7 +73,7 @@ export const createUserController = async (c: Context) => {
     };
 
     saveUser(newUser);
-    recordAuditEvent(user, 'create', 'user', newUser.id, newUser.tenantId, `${user.name} created user ${newUser.email}`);
+    await recordAuditEvent(c, user, 'create', 'user', newUser.id, newUser.tenantId, `${user.name} created user ${newUser.email}`);
     await persistStateIfEnabled(c);
 
     return jsonResponse({
@@ -137,7 +137,7 @@ export const updateUserController = async (c: Context) => {
     }
 
     saveUser(existing);
-    recordAuditEvent(user, 'update', 'user', existing.id, existing.tenantId, `${user.name} updated user ${existing.email}`);
+    await recordAuditEvent(c, user, 'update', 'user', existing.id, existing.tenantId, `${user.name} updated user ${existing.email}`);
     await persistStateIfEnabled(c);
 
     return jsonResponse(existing);
@@ -174,7 +174,7 @@ export const deleteUserController = async (c: Context) => {
     }
   }
   deleteUser(id);
-  recordAuditEvent(user, 'delete', 'user', existing.id, existing.tenantId, `${user.name} deleted user ${existing.email}`);
+  await recordAuditEvent(c, user, 'delete', 'user', existing.id, existing.tenantId, `${user.name} deleted user ${existing.email}`);
 
   return jsonResponse({ ok: true });
 };

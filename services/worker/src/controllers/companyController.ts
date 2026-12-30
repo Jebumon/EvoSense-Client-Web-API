@@ -70,6 +70,7 @@ export const createCompanyController = async (c: Context) => {
 
     saveCompany(company);
     await persistStateIfEnabled(c);
+    await recordAuditEvent(c, user, 'create', 'company', company.id, company.parentCompanyId ?? user.tenantId, `${user.name} created company ${company.name}`);
 
     return jsonResponse(company, 201);
   } catch {
@@ -123,7 +124,7 @@ export const deleteCompanyController = async (c: Context) => {
     await db.prepare('DELETE FROM companies WHERE id = ?').bind(id).run();
   }
   deleteCompany(id);
-  recordAuditEvent(user, 'delete', 'company', id, id, `${user.name} deleted company ${company.name}`);
+  await recordAuditEvent(c, user, 'delete', 'company', id, company.parentCompanyId ?? user.tenantId, `${user.name} deleted company ${company.name}`);
 
   return jsonResponse({ ok: true });
 };
@@ -165,6 +166,6 @@ export const updateCompanyController = async (c: Context) => {
     return jsonResponse({ error: 'The database did not save the company. Check the server log and that its user may write to the companies table.' }, 500);
   }
   saveCompany(updated);
-  recordAuditEvent(user, 'update', 'company', updated.id, updated.id, `${user.name} updated company ${updated.name}`);
+  await recordAuditEvent(c, user, 'update', 'company', updated.id, updated.id, `${user.name} updated company ${updated.name}`);
   return jsonResponse(updated);
 };

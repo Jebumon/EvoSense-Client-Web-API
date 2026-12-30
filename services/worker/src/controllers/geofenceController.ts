@@ -2,6 +2,7 @@ import type { Context } from 'hono';
 import type { Geofence, GeofenceInput } from '@evosensefleet/shared';
 import type { D1Like } from '../types';
 import { jsonResponse } from '../utils/response';
+import { recordAuditEvent } from '../services/auditService';
 import { getUser } from '../services/sessionService';
 import { hasPermission } from '../services/permissionService';
 import { getCompaniesFromDb } from '../services/dbReadService';
@@ -52,6 +53,7 @@ export const createGeofenceController = async (c: Context) => {
   const now = new Date().toISOString();
   const geofence: Geofence = { ...check.value, id: newGeofenceId(), ownerUserId: s.user.id, ownerName: s.user.name, createdAt: now, updatedAt: now };
   if (!(await saveGeofence(s.db, geofence))) return jsonResponse({ error: 'Could not save the geofence; is the database reachable?' }, 503);
+  await recordAuditEvent(c, s.user, 'create', 'geofence', geofence.id, geofence.tenantId, `${s.user.name} created geofence ${geofence.name}`);
   return jsonResponse(geofence, 201);
 };
 
@@ -71,6 +73,7 @@ export const updateGeofenceController = async (c: Context) => {
   if (!(await saveGeofence(s.db, updated))) return jsonResponse({ error: 'Could not save the geofence; is the database reachable?' }, 503);
   // The area, watched devices or on/off may have changed: devices start fresh instead of getting a false enter/exit.
   await resetGeofenceState(s.db, updated.id);
+  await recordAuditEvent(c, s.user, 'update', 'geofence', updated.id, updated.tenantId, `${s.user.name} updated geofence ${updated.name}`);
   return jsonResponse(updated);
 };
 
@@ -82,5 +85,6 @@ export const deleteGeofenceController = async (c: Context) => {
   if (!existing || !listGeofencesFor([existing], s.user, s.companies).length) return jsonResponse({ error: 'Geofence not found' }, 404);
   if (!canEditGeofence(existing, s.user, s.companies)) return jsonResponse({ error: 'You can not delete this geofence' }, 403);
   if (!(await deleteGeofence(s.db, existing.id))) return jsonResponse({ error: 'The database did not delete this geofence' }, 500);
+  await recordAuditEvent(c, s.user, 'delete', 'geofence', existing.id, existing.tenantId, `${s.user.name} deleted geofence ${existing.name}`);
   return jsonResponse({ ok: true });
 };

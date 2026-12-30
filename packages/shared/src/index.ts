@@ -260,7 +260,7 @@ export type FleetAlert = {
 
 export type AuditAction = 'create' | 'update' | 'delete';
 
-export type AuditEntity = 'company' | 'user' | 'device' | 'driver' | 'asset';
+export type AuditEntity = 'company' | 'user' | 'device' | 'driver' | 'asset' | 'geofence' | 'settings' | 'maintenance' | 'plan' | 'command';
 
 export type FleetEvent = {
   id: string;
