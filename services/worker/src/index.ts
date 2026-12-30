@@ -21,10 +21,12 @@ import { dbMiddleware } from './middleware/dbMiddleware';
 import { hydrateStateIfNeeded } from './services/stateService';
 import { revokedTokens, tokenFrom } from './services/sessionService';
 import { touchSession } from './services/presenceService';
+import { trackRequests } from './services/systemHealthService';
 
 const app = new Hono();
 
 app.use('*', logger);
+app.use('*', trackRequests);
 app.use('*', createCors());
 app.use('*', dbMiddleware);
 app.use('/api/*', async (c, next) => {

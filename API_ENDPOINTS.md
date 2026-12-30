@@ -71,6 +71,9 @@ Reading needs `system.view`, signing out needs `system.manage`. Only Super Users
 - **GET** `/api/system/sessions`: signed-in users with IP address, online since, last active, device
 - **POST** `/api/system/sessions/:id/sign-out`: ends that session at once
 - **GET** `/api/system/sign-ins?limit&offset`: sign-ins and failed attempts, newest first (kept 1 year)
+- **GET** `/api/system/health`: load of the API, database and tracker server, requests per minute, recent errors
+- **GET** `/api/system/database`: total size, size and rows of each table, MySQL connections (refreshed once a minute)
+- **GET** `/api/system/connections`: tracker links, and what ended them in the last 24 hours
 
 ## Device Management Endpoints
 

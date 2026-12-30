@@ -5,11 +5,13 @@ import { jsonResponse } from '../utils/response';
 import { readPage } from '../utils/paging';
 import { sessions } from '../repositories/authRepository';
 import { recordAuditEvent } from '../services/auditService';
-import { inScope } from '../services/companyService';
+import { filterDevicesForList, inScope } from '../services/companyService';
+import { getCompaniesFromDb, getDevicesFromDb } from '../services/dbReadService';
 import { hasPermission } from '../services/permissionService';
 import { endSession, findSessionToken, listSessions, listSignIns } from '../services/presenceService';
 import { getUser, tokenFrom } from '../services/sessionService';
 import { canManageUser } from '../services/superUserService';
+import { getSystemConnections, getSystemDatabase, getSystemHealth } from '../services/systemHealthService';
 
 function scope(c: Context, permission: UserPermission): { user: AuthUser; db: D1Like } | Response {
   const user = getUser(c);
@@ -43,4 +45,24 @@ export const signOutSessionController = async (c: Context) => {
 export const getSignInsController = async (c: Context) => {
   const s = scope(c, 'system.view');
   return s instanceof Response ? s : jsonResponse(await listSignIns(s.db, s.user, readPage(c) ?? { limit: 50, offset: 0 }));
+};
+
+/** GET /api/system/health — load and health of the API, database and ingestion server. */
+export const getHealthController = async (c: Context) => {
+  const s = scope(c, 'system.view');
+  return s instanceof Response ? s : jsonResponse(await getSystemHealth(s.db));
+};
+
+/** GET /api/system/database — total size, size of each table, and MySQL connection use. */
+export const getDatabaseController = async (c: Context) => {
+  const s = scope(c, 'system.view');
+  return s instanceof Response ? s : jsonResponse(await getSystemDatabase(s.db));
+};
+
+/** GET /api/system/connections — tracker links and what ended them in the last 24 hours. */
+export const getConnectionsController = async (c: Context) => {
+  const s = scope(c, 'system.view');
+  if (s instanceof Response) return s;
+  const devices = filterDevicesForList(s.user, undefined, await getCompaniesFromDb(s.db), await getDevicesFromDb(s.db));
+  return jsonResponse(await getSystemConnections(s.db, devices));
 };

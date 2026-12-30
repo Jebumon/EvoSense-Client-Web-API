@@ -691,3 +691,89 @@ export type SignInRecord = {
   endedAt: string | null;
   endReason: 'signed_out' | 'forced' | 'password_changed' | 'account_changed' | null;
 };
+
+export type ServerLoad = {
+  startedAt: string;
+  uptimeSeconds: number;
+  /** Average number of busy processors over the last 1, 5 and 15 minutes. */
+  loadAverage: [number, number, number];
+  cpuCount: number;
+  memoryTotalMb: number;
+  memoryFreeMb: number;
+  processMemoryMb: number;
+  /** 99th percentile delay before the server gets to new work, ms. */
+  eventLoopDelayMs: number;
+  /** Processor use of the whole machine, 0-100; null until measured. */
+  cpuPercent: number | null;
+  /** Processor use of this service, 100 = one full core. */
+  processCpuPercent: number | null;
+  /** Averages; units are the trackers or users connected. */
+  lastHour: { minutes: number; processCpuPercent: number; units: number };
+  /** Most connections and files the service may have open; null when unknown. */
+  openFileLimit: number | null;
+};
+
+/** An estimate of how many more trackers or users a server can take. */
+export type ServerCapacity = {
+  kind: 'trackers' | 'users';
+  now: number;
+  /** null: cannot be estimated, see reason. */
+  more: number | null;
+  /** The real number is higher, but too few are connected to say how much. */
+  atLeast: boolean;
+  /** What runs out first. */
+  limitedBy: 'processor' | 'memory' | 'connections' | null;
+  reason: 'measuring' | 'nobody' | null;
+};
+
+export type SystemHealth = {
+  api: ServerLoad & {
+    capacity: ServerCapacity;
+    /** Oldest first, one entry per minute with traffic, at most the last hour. */
+    minutes: Array<{ at: string; requests: number; errors: number; dropped: number; averageMs: number; slowestMs: number }>;
+    recentErrors: Array<{ at: string; method: string; path: string; status: number }>;
+  };
+  database: { ok: boolean; responseMs: number };
+  /** null: the ingestion server has not reported yet. */
+  ingestion: (ServerLoad & { capacity: ServerCapacity; online: boolean; updatedAt: string; openConnections: number; linkedTrackers: number; messagesPerMinute: number; unreadableMessages: number }) | null;
+};
+
+/** Sizes in bytes. MySQL refreshes them about once a day and estimates row counts. */
+export type DatabaseTable = { database: string; name: string; rows: number; dataBytes: number; indexBytes: number; totalBytes: number; createdAt: string | null };
+
+export type SystemDatabase = {
+  version: string | null;
+  uptimeSeconds: number | null;
+  connections: { open: number; active: number; mostUsed: number; limit: number } | null;
+  slowQueries: number | null;
+  totalBytes: number;
+  dataBytes: number;
+  indexBytes: number;
+  /** One per database used: the app's own and the trackers' (often the same one). */
+  databases: Array<{ name: string; tables: number; totalBytes: number }>;
+  /** Largest first. */
+  tables: DatabaseTable[];
+  checkedAt: string;
+};
+
+/** Who ended a tracker's link. */
+export type LinkDropReason = 'server' | 'network' | 'replaced' | 'tracker';
+
+export type SystemConnections = {
+  /** false: the ingestion server does not record links yet. */
+  available: boolean;
+  /** Last 24 hours, for the trackers listed. */
+  totals: Record<LinkDropReason, number>;
+  /** Connections that ended without ever saying which tracker they were. */
+  unidentifiedDrops: number;
+  trackers: Array<{
+    deviceId: string;
+    name: string;
+    imei: string;
+    tenantId: string;
+    ipAddress: string | null;
+    connection: DeviceConnection;
+    drops: Record<LinkDropReason, number>;
+    lastDropAt: string | null;
+  }>;
+};
