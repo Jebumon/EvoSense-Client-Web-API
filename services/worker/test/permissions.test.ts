@@ -34,7 +34,17 @@ function seed() {
   companies.set('company-parent', { id: 'company-parent', name: 'Parent', parentCompanyId: null, status: 'active', createdAt: '' });
   companies.set('company-acme', { id: 'company-acme', name: 'Acme', parentCompanyId: 'company-parent', status: 'active', createdAt: '' });
 }
-const noDb = { prepare: () => ({ bind: () => ({ all: async () => [], first: async () => null, run: async () => ({}) }) }) } as unknown as D1Like;
+/** Fake MySQL that keeps only the users table. */
+const userRows = new Map<unknown, unknown>();
+const noDb = {
+  prepare: (sql: string) => ({
+    bind: (...args: unknown[]) => ({
+      all: async () => [],
+      first: async () => (sql.startsWith('SELECT payload FROM users') && userRows.has(args[0]) ? { payload: userRows.get(args[0]) } : null),
+      run: async () => (sql.startsWith('INSERT INTO users') ? void userRows.set(args[0], args[1]) : undefined) ?? {},
+    }),
+  }),
+} as unknown as D1Like;
 
 async function postUser(token: string, body: unknown) {
   const app = new Hono();

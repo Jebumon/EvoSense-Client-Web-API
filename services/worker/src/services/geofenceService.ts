@@ -15,7 +15,7 @@ import { validateShape, type GeofenceShape } from '../utils/geo';
 export const MAX_GEOFENCES_PER_USER = 100;
 
 export function canManageAppGeofences(user: AuthUser): boolean {
-  return user.role === 'admin' || user.role === 'manager';
+  return user.role === 'super_user' || user.role === 'admin' || user.role === 'manager';
 }
 
 export async function listAllGeofences(db: D1Like): Promise<Geofence[]> {

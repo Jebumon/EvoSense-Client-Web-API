@@ -3,7 +3,12 @@ import { sessions } from '../repositories/authRepository';
 import type { AuthUser } from '@evosensefleet/shared';
 import { jsonResponse } from '../utils/response';
 
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+export const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Tokens signed out since the server started; see endSession in presenceService. */
+export const revokedTokens = new Set<string>();
+
+export const tokenFrom = (c: Context) => (c.req.header('Authorization') || '').replace('Bearer ', '').trim();
 
 export function createSessionExpiresAt(): string {
   return new Date(Date.now() + SESSION_TTL_MS).toISOString();
@@ -22,9 +27,8 @@ export function cleanupExpiredSessions() {
 }
 
 export function getUser(c: Context): AuthUser | null {
-  const auth = c.req.header('Authorization') || '';
-  const token = auth.replace('Bearer ', '').trim();
-  if (!token) return null;
+  const token = tokenFrom(c);
+  if (!token || revokedTokens.has(token)) return null;
   const session = sessions.get(token);
   if (!session) return null;
   if (isSessionExpired(session.expiresAt)) {

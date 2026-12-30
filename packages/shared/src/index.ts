@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'manager' | 'operator' | 'viewer';
+export type UserRole = 'super_user' | 'admin' | 'manager' | 'operator' | 'viewer';
 export type UserStatus = 'active' | 'inactive' | 'suspended';
 export type CompanyStatus = 'active' | 'inactive';
 export type UserPermission =
@@ -23,7 +23,11 @@ export type UserPermission =
   | 'users.view'
   | 'users.create'
   | 'users.update'
-  | 'users.delete';
+  | 'users.delete'
+  /** See online users, sign-in history, server health and connection problems. */
+  | 'system.view'
+  /** Sign users out and set other users' passwords. */
+  | 'system.manage';
 
 export type Company = {
   id: string;
@@ -53,6 +57,10 @@ export type AuthUser = {
 export type User = AuthUser & {
   phone?: string;
   lastLogin?: string;
+  /** Who made this user a Super User; that user (and theirs, upwards) may change or delete it. */
+  superUserBy?: string;
+  /** Whether the signed-in user may change or delete this user (false for a Super User above them). */
+  canManage?: boolean;
 };
 
 export type CreateUserInput = {
@@ -651,4 +659,35 @@ export type CommunicationReport = {
   };
   devices: CommunicationDeviceRow[];
   assets: CommunicationAssetRow[];
+};
+
+/** A signed-in session, for the System page. `id` is a fingerprint, never the session token. */
+export type SystemSession = {
+  id: string;
+  user: { id: string; name: string; email: string; role: UserRole; tenantId: string };
+  online: boolean;
+  /** When this unbroken stretch of activity began; null when nothing was heard since the server started. */
+  onlineSince: string | null;
+  lastSeenAt: string | null;
+  signedInAt: string;
+  ipAddress: string | null;
+  userAgent: string | null;
+  /** The session making this request. */
+  current: boolean;
+  canSignOut: boolean;
+};
+
+export type SignInRecord = {
+  id: number;
+  email: string;
+  userId: string | null;
+  tenantId: string | null;
+  ok: boolean;
+  /** Why it failed. */
+  reason: string | null;
+  ipAddress: string | null;
+  userAgent: string | null;
+  createdAt: string;
+  endedAt: string | null;
+  endReason: 'signed_out' | 'forced' | 'password_changed' | 'account_changed' | null;
 };

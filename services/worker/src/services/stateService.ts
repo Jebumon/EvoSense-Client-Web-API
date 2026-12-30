@@ -15,7 +15,7 @@ import { devices, drivers, assets } from '../repositories/deviceRepository';
 import { alerts, fleetEvents, deviceEventHistory } from '../repositories/eventRepository';
 import { sessions } from '../repositories/authRepository';
 import { initializeDatabase } from './seedService';
-import { cleanupExpiredSessions } from './sessionService';
+import { cleanupExpiredSessions, revokedTokens } from './sessionService';
 
 const PARENT_COMPANY_ID = 'company-parent';
 
@@ -173,7 +173,7 @@ async function hydrateRelationalState(db: D1Like) {
   for (const row of sessionRows) {
     try {
       const user = JSON.parse(row.payload) as AuthUser;
-      if (new Date(row.expires_at).getTime() > Date.now()) {
+      if (new Date(row.expires_at).getTime() > Date.now() && !revokedTokens.has(row.token)) {
         sessions.set(row.token, { user, expiresAt: row.expires_at });
       }
     } catch {

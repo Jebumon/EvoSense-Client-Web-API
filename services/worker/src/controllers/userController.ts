@@ -1,4 +1,5 @@
 import type { Context } from 'hono';
+import type { AuthUser } from '@evosensefleet/shared';
 import type { UserRecord } from '../types';
 import { jsonResponse } from '../utils/response';
 import { getUser } from '../services/sessionService';
@@ -8,11 +9,19 @@ import { getCompanyById } from '../repositories/companyRepository';
 import { hashPassword } from '../utils/crypto';
 import { recordAuditEvent } from '../services/auditService';
 import { canAccessCompany, filterUsersFor, inScope } from '../services/companyService';
-import { persistStateIfEnabled } from '../services/persistenceService';
-import { deletePayloadRow } from '../services/payloadRows';
-import { sessions } from '../repositories/authRepository';
+import { deletePayloadRow, savePayloadRow } from '../services/payloadRows';
 import type { D1Like } from '../types';
+import { endUserSessions, refreshUserSessions } from '../services/presenceService';
+import { MIN_PASSWORD_LENGTH, passwordProblem, setPassword } from '../services/authService';
+import { SUPER_USER_COMPANY_ID, canManageUser, handOverSuperUsers, isLastSuperUser } from '../services/superUserService';
 import { validateEmail, validatePhone } from '../utils/validators';
+
+const ROLES = ['super_user', 'admin', 'manager', 'operator', 'viewer'];
+
+/** A user as the app may see it: never with the password hash. */
+function publicUser(viewer: AuthUser, { passwordHash: _hash, ...user }: UserRecord) {
+  return { ...user, canManage: canManageUser(viewer, user) };
+}
 
 export const getUsersController = (c: Context) => {
   const user = getUser(c);
@@ -20,8 +29,18 @@ export const getUsersController = (c: Context) => {
   if (!hasPermission(user, 'users.view')) return jsonResponse({ error: 'Forbidden: missing users.view permission' }, 403);
 
   const requestedCompanyId = c.req.query('companyId');
-  return jsonResponse(filterUsersFor(user, requestedCompanyId ?? undefined));
+  return jsonResponse(filterUsersFor(user, requestedCompanyId ?? undefined).map((item) => publicUser(user, item)));
 };
+
+const NOT_SAVED = 'The database did not save this user. Try again.';
+
+/** Writes just this user's row. */
+async function storeUser(c: Context, user: UserRecord): Promise<boolean> {
+  const db = c.env?.DB as D1Like | undefined;
+  if (db && !(await savePayloadRow(db, 'users', user.id, user))) return false;
+  saveUser(user);
+  return true;
+}
 
 export const createUserController = async (c: Context) => {
   const user = getUser(c);
@@ -41,13 +60,15 @@ export const createUserController = async (c: Context) => {
 
     if (!body.name?.trim()) return jsonResponse({ error: 'Name is required' }, 400);
     if (!body.email || !validateEmail(body.email)) return jsonResponse({ error: 'Valid email is required' }, 400);
-    if (!body.password || body.password.length < 6) return jsonResponse({ error: 'Password must be at least 6 characters' }, 400);
+    if (!body.password || body.password.length < MIN_PASSWORD_LENGTH) return jsonResponse({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` }, 400);
     if (!validatePhone(body.phone)) return jsonResponse({ error: 'Invalid phone number' }, 400);
-    if (!['admin', 'manager', 'operator', 'viewer'].includes(body.role || '')) return jsonResponse({ error: 'Invalid role' }, 400);
+    if (!ROLES.includes(body.role || '')) return jsonResponse({ error: 'Invalid role' }, 400);
+    const superUser = body.role === 'super_user';
+    if (superUser && user.role !== 'super_user') return jsonResponse({ error: 'Only a Super User can create a Super User' }, 403);
 
     if (getUserByEmail(body.email)) return jsonResponse({ error: 'Email already in use' }, 409);
 
-    const targetTenantId = body.tenantId ?? user.tenantId;
+    const targetTenantId = superUser ? SUPER_USER_COMPANY_ID : body.tenantId ?? user.tenantId;
     const company = getCompanyById(targetTenantId);
     if (!company) return jsonResponse({ error: 'Target company not found' }, 404);
     if (!canAccessCompany(user, targetTenantId)) return jsonResponse({ error: 'Forbidden for target company' }, 403);
@@ -70,11 +91,11 @@ export const createUserController = async (c: Context) => {
       createdAt: new Date().toISOString(),
       phone: body.phone || '',
       permissions: granted,
+      ...(superUser ? { superUserBy: user.id } : {}),
     };
 
-    saveUser(newUser);
+    if (!(await storeUser(c, newUser))) return jsonResponse({ error: NOT_SAVED }, 503);
     await recordAuditEvent(c, user, 'create', 'user', newUser.id, newUser.tenantId, `${user.name} created user ${newUser.email}`);
-    await persistStateIfEnabled(c);
 
     return jsonResponse({
       id: newUser.id,
@@ -99,9 +120,12 @@ export const updateUserController = async (c: Context) => {
 
   const id = c.req.param('id');
   if (!id) return jsonResponse({ error: 'User ID is required' }, 400);
-  const existing = getUserById(id);
-  if (!existing) return jsonResponse({ error: 'User not found' }, 404);
-  if (!inScope(user, existing.tenantId)) return jsonResponse({ error: 'Forbidden for target user' }, 403);
+  const stored = getUserById(id);
+  if (!stored) return jsonResponse({ error: 'User not found' }, 404);
+  if (!inScope(user, stored.tenantId)) return jsonResponse({ error: 'Forbidden for target user' }, 403);
+  if (!canManageUser(user, stored)) return jsonResponse({ error: 'You cannot change this Super User' }, 403);
+  // Changed as a copy: nothing takes effect unless every check passes and the database keeps it.
+  const existing: UserRecord = { ...stored };
 
   try {
     const body = await c.req.json<Partial<Record<string, unknown>>>();
@@ -113,9 +137,17 @@ export const updateUserController = async (c: Context) => {
     }
     if (body.role !== undefined) {
       const role = String(body.role);
-      if (!['admin', 'manager', 'operator', 'viewer'].includes(role)) return jsonResponse({ error: 'Invalid role' }, 400);
+      if (!ROLES.includes(role)) return jsonResponse({ error: 'Invalid role' }, 400);
+      const wasSuper = existing.role === 'super_user';
+      if (role === 'super_user' && !wasSuper) {
+        if (user.role !== 'super_user') return jsonResponse({ error: 'Only a Super User can make someone a Super User' }, 403);
+        existing.superUserBy = user.id;
+        existing.tenantId = SUPER_USER_COMPANY_ID;
+      }
       existing.role = role as any;
-      existing.permissions = sanitizePermissions(existing.permissions, existing.role);
+      // Leaving Super User starts from the new role's own permissions, not from everything.
+      existing.permissions = sanitizePermissions(wasSuper && role !== 'super_user' ? [] : existing.permissions, existing.role);
+      if (role !== 'super_user') delete existing.superUserBy;
     }
     if (body.status !== undefined) {
       const status = String(body.status);
@@ -136,14 +168,44 @@ export const updateUserController = async (c: Context) => {
       existing.permissions = next;
     }
 
-    saveUser(existing);
-    await recordAuditEvent(c, user, 'update', 'user', existing.id, existing.tenantId, `${user.name} updated user ${existing.email}`);
-    await persistStateIfEnabled(c);
+    if (stored.role === 'super_user' && (existing.role !== 'super_user' || existing.status !== 'active') && isLastSuperUser(existing.id)) {
+      return jsonResponse({ error: 'This is the only active Super User. Create another one first.' }, 409);
+    }
 
-    return jsonResponse(existing);
+    if (!(await storeUser(c, existing))) return jsonResponse({ error: NOT_SAVED }, 503);
+    const db = c.env?.DB as D1Like | undefined;
+    if (stored.role === 'super_user' && existing.role !== 'super_user') await handOverSuperUsers(db, stored);
+    await refreshUserSessions(db, existing);
+    await recordAuditEvent(c, user, 'update', 'user', existing.id, existing.tenantId, `${user.name} updated user ${existing.email}`);
+
+    return jsonResponse(publicUser(user, existing));
   } catch {
     return jsonResponse({ error: 'Invalid request body' }, 400);
   }
+};
+
+/** PUT /api/users/:id/password { password } — sets someone else's password and signs them out. Needs system.manage. */
+export const setUserPasswordController = async (c: Context) => {
+  const user = getUser(c);
+  if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
+  if (!hasPermission(user, 'system.manage')) return jsonResponse({ error: 'Forbidden: missing system.manage permission' }, 403);
+  const target = getUserById(c.req.param('id') ?? '');
+  if (!target) return jsonResponse({ error: 'User not found' }, 404);
+  if (!inScope(user, target.tenantId)) return jsonResponse({ error: 'Forbidden for target user' }, 403);
+  if (target.id === user.id) return jsonResponse({ error: 'Use "Change my password" for your own account' }, 400);
+  if (!canManageUser(user, target)) return jsonResponse({ error: 'You cannot set the password of this Super User' }, 403);
+  // Signing in as someone gives their permissions, so nobody may do it for a user who can do more than they can.
+  const more = sanitizePermissions(target.permissions, target.role).filter((permission) => !hasPermission(user, permission));
+  if (more.length) return jsonResponse({ error: `This user has permissions you do not have: ${more.join(', ')}.` }, 403);
+  const body = await c.req.json<{ password?: unknown }>().catch(() => null);
+  const problem = passwordProblem(body?.password);
+  if (problem) return jsonResponse({ error: problem }, 400);
+
+  const db = c.env?.DB as D1Like | undefined;
+  if (!(await setPassword(db, target, body!.password as string))) return jsonResponse({ error: NOT_SAVED }, 503);
+  await endUserSessions(db, target.id, 'password_changed');
+  await recordAuditEvent(c, user, 'update', 'user', target.id, target.tenantId, `${user.name} set a new password for ${target.email}`);
+  return jsonResponse({ ok: true });
 };
 
 export const deleteUserController = async (c: Context) => {
@@ -156,7 +218,11 @@ export const deleteUserController = async (c: Context) => {
   const existing = getUserById(id);
   if (!existing) return jsonResponse({ error: 'User not found' }, 404);
   if (!inScope(user, existing.tenantId)) return jsonResponse({ error: 'Forbidden for target user' }, 403);
-  if (existing.id === user.id) return jsonResponse({ error: 'Users cannot delete their own account' }, 400);
+  if (!canManageUser(user, existing)) return jsonResponse({ error: 'You cannot delete this Super User' }, 403);
+  if (existing.id === user.id && user.role !== 'super_user') return jsonResponse({ error: 'Users cannot delete their own account' }, 400);
+  if (existing.role === 'super_user' && isLastSuperUser(existing.id)) {
+    return jsonResponse({ error: 'This is the only active Super User. Create another one first.' }, 409);
+  }
 
   const db = c.env?.DB as D1Like | undefined;
   if (db) {
@@ -166,13 +232,10 @@ export const deleteUserController = async (c: Context) => {
       console.error(`[users] DELETE FROM users did not remove ${id}; does the database user have DELETE permission?`);
       return jsonResponse({ error: 'The database did not delete this user. Check that its user may delete rows, then try again.' }, 500);
     }
-    // Sign the deleted user out everywhere, including saved sessions.
-    for (const [token, session] of Array.from(sessions.entries())) {
-      if (session.user.id !== id) continue;
-      sessions.delete(token);
-      await db.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run();
-    }
   }
+  // Sign the deleted user out everywhere, including saved sessions.
+  await endUserSessions(db, id, 'account_changed');
+  if (existing.role === 'super_user') await handOverSuperUsers(db, existing);
   deleteUser(id);
   await recordAuditEvent(c, user, 'delete', 'user', existing.id, existing.tenantId, `${user.name} deleted user ${existing.email}`);
 

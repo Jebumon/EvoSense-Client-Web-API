@@ -22,6 +22,10 @@ The worker API now provides complete CRUD operations for user, device, driver, a
 - Headers: `Authorization: Bearer <token>`
 - Returns: `{ ok: true }`
 
+### Change my password
+- **PUT** `/api/auth/password` `{ currentPassword, newPassword }` (at least 8 characters)
+- Signs out the user's other sessions.
+
 ## User Management Endpoints
 
 ### List Users
@@ -49,6 +53,24 @@ The worker API now provides complete CRUD operations for user, device, driver, a
 - Headers: `Authorization: Bearer <token>`
 - **Required Role**: admin
 - Returns: `{ ok: true }`
+
+### Set another user's password
+- **PUT** `/api/users/:id/password` `{ password }`, needs `system.manage`
+- Signs that user out everywhere. Not for your own account, a Super User who is not below you, or a user with permissions you do not have.
+
+### Super Users
+- Role `super_user`: every permission, every company.
+- Only a Super User can create one or promote a user to one. A Super User can edit, suspend, demote, sign out or delete themselves and the Super Users created below them, never one above or beside them.
+- The last active Super User cannot be deleted, demoted or suspended. When a Super User leaves, those they created move to the one above.
+- The first one comes from `SUPER_USER_EMAIL` and `SUPER_USER_PASSWORD` in the server's `.env`, read only while no Super User exists.
+
+## System Endpoints
+
+Reading needs `system.view`, signing out needs `system.manage`. Only Super Users have these unless they give them to someone.
+
+- **GET** `/api/system/sessions`: signed-in users with IP address, online since, last active, device
+- **POST** `/api/system/sessions/:id/sign-out`: ends that session at once
+- **GET** `/api/system/sign-ins?limit&offset`: sign-ins and failed attempts, newest first (kept 1 year)
 
 ## Device Management Endpoints
 

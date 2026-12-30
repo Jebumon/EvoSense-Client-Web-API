@@ -13,7 +13,7 @@ import {
 } from '../services/planService';
 
 /** HQ: admins and managers of the parent company run the catalogue and approve orders. */
-export const isHq = (user: AuthUser) => isParentUser(user) && (user.role === 'admin' || user.role === 'manager');
+export const isHq = (user: AuthUser) => isParentUser(user) && (user.role === 'super_user' || user.role === 'admin' || user.role === 'manager');
 
 async function scope(c: Context) {
   const user = getUser(c);

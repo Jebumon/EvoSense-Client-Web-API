@@ -10,7 +10,31 @@ export const VIEW_PERMISSIONS: UserPermission[] = [
   'users.view',
 ];
 
+/** Every permission there is. A Super User always has all of them. */
+export const ALL_PERMISSIONS: UserPermission[] = [
+  ...VIEW_PERMISSIONS,
+  'companies.create',
+  'companies.edit',
+  'companies.delete',
+  'devices.create',
+  'devices.update',
+  'devices.delete',
+  'drivers.create',
+  'drivers.update',
+  'drivers.delete',
+  'assets.create',
+  'assets.update',
+  'assets.delete',
+  'users.create',
+  'users.update',
+  'users.delete',
+  'system.view',
+  'system.manage',
+];
+
 export function defaultPermissionsForRole(role: UserRole): UserPermission[] {
+  if (role === 'super_user') return [...ALL_PERMISSIONS];
+
   if (role === 'admin' || role === 'manager') {
     return [
       ...VIEW_PERMISSIONS,
@@ -40,24 +64,8 @@ export function defaultPermissionsForRole(role: UserRole): UserPermission[] {
 }
 
 export function sanitizePermissions(input: unknown, role: UserRole): UserPermission[] {
-  const allowed: UserPermission[] = [
-    ...VIEW_PERMISSIONS,
-    'companies.create',
-    'companies.edit',
-    'companies.delete',
-    'devices.create',
-    'devices.update',
-    'devices.delete',
-    'drivers.create',
-    'drivers.update',
-    'drivers.delete',
-    'assets.create',
-    'assets.update',
-    'assets.delete',
-    'users.create',
-    'users.update',
-    'users.delete',
-  ];
+  if (role === 'super_user') return [...ALL_PERMISSIONS];
+  const allowed = ALL_PERMISSIONS;
 
   const defaults = defaultPermissionsForRole(role);
   if (!Array.isArray(input) || input.length === 0) return defaults;

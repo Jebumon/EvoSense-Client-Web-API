@@ -129,6 +129,23 @@ const TABLE_SQL = [
     INDEX idx_fleet_app_events_tenant (tenant_id, created_at),
     INDEX idx_fleet_app_events_time (created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  // Sign-ins and failed attempts (the System page). session_id is a fingerprint of the token, not the token.
+  `CREATE TABLE IF NOT EXISTS fleet_sign_ins (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    email VARCHAR(190) NOT NULL,
+    user_id VARCHAR(128) NULL,
+    tenant_id VARCHAR(128) NULL,
+    ok TINYINT(1) NOT NULL,
+    reason VARCHAR(60) NULL,
+    ip_address VARCHAR(45) NULL,
+    user_agent VARCHAR(255) NULL,
+    session_id VARCHAR(64) NULL,
+    created_at VARCHAR(40) NOT NULL,
+    ended_at VARCHAR(40) NULL,
+    end_reason VARCHAR(20) NULL,
+    INDEX idx_fleet_sign_ins_session (session_id),
+    INDEX idx_fleet_sign_ins_time (created_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   // Alerts raised from tracker reports (shown on the Alerts page).
   `CREATE TABLE IF NOT EXISTS fleet_alerts (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
