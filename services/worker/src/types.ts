@@ -2,6 +2,7 @@ import type {
   AuthUser,
   Asset,
   Company,
+  DeviceConnection,
   DeviceParameters,
   DeviceJourneyEvent,
   DeviceTelemetryEvent,
@@ -42,6 +43,9 @@ export interface DeviceRecord extends FleetDevice {
   firmwareVersion?: string;
   model?: string;
   manufacturer?: string;
+  /** IP address the tracker last connected from. */
+  ipAddress?: string;
+  connection?: DeviceConnection;
   /** Raw `devices.status` from the ingestion backend (e.g. ON-STOCK, ACTIVE), for tracker devices. */
   trackerStatus?: string;
   /** New tracker still in stock with the parent company (ON-STOCK, no customer); parent users assign it. */

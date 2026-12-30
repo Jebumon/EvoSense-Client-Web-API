@@ -103,6 +103,16 @@ export type DeviceSettings = {
 
 export type TripMode = 'system' | 'device';
 
+/** The tracker's network link to the ingestion server. */
+export type DeviceConnection = {
+  /** null: the server does not record links yet. */
+  connected: boolean | null;
+  /** When the current (or last) link was made, ISO time. */
+  connectedAt: string | null;
+  /** When the last link ended, or was last heard if it died silently; null while connected. */
+  endedAt: string | null;
+};
+
 export type FleetDevice = {
   id: string;
   name: string;

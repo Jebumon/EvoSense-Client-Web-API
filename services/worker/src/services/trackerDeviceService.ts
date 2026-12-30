@@ -1,3 +1,4 @@
+import type { DeviceConnection } from '@evosensefleet/shared';
 import type { D1Like, DeviceJourneyEvent, DeviceRecord } from '../types';
 import type { TripReport } from './tripService';
 
@@ -37,7 +38,17 @@ export type TrackerDeviceRow = {
   phone_number: string | null;
   status: string | null;
   last_seen_at: string | Date | null;
+  last_ip_address?: string | null;
   registered_at: string | Date | null;
+};
+
+/** One row per tracker, written by the ingestion backend (device-links.js). */
+export type TrackerConnectionRow = {
+  imei: string;
+  ip_address: string | null;
+  connected_at: string | Date | null;
+  last_heard_at: string | Date | null;
+  disconnected_at: string | Date | null;
 };
 
 type TelemetryRow = {
@@ -165,12 +176,31 @@ export function isUnassignedTracker(status: string | null | undefined, tenantId:
   return (status || '').trim().toUpperCase() === UNASSIGNED_TRACKER_STATUS && tenantId === PARENT_COMPANY_ID;
 }
 
+/** "::ffff:1.2.3.4" (an IPv4 client on a dual-stack socket) is shown as "1.2.3.4". */
+function cleanIp(value: string | null | undefined): string | undefined {
+  return value?.trim().replace(/^::ffff:(?=\d+\.)/i, '') || undefined;
+}
+
+/**
+ * Connected: the link has not closed and was heard within the online window. The window catches links
+ * that died without a close (no coverage, ingestion server killed).
+ * `row` is null when the tracker has no recorded link, undefined when links are not recorded at all.
+ */
+export function mapConnection(row: TrackerConnectionRow | null | undefined, now = Date.now()): DeviceConnection {
+  if (!row) return { connected: row === null ? false : null, connectedAt: null, endedAt: null };
+  const heard = toIso(row.last_heard_at);
+  const closed = toIso(row.disconnected_at);
+  const connected = !closed && !!heard && now - Date.parse(heard) <= ONLINE_WINDOW_MS;
+  return { connected, connectedAt: toIso(row.connected_at) ?? null, endedAt: connected ? null : closed ?? heard ?? null };
+}
+
 /** Exported for tests. */
 export function mapDevice(
   row: TrackerDeviceRow,
   latest: TelemetryRow | undefined,
   latestGps: TelemetryRow | undefined,
   companyIds: Set<string>,
+  link?: TrackerConnectionRow | null,
 ): DeviceRecord {
   const lastReport = toIso(latest?.report_timestamp);
   const lastCommunication = toIso(row.last_seen_at) ?? toIso(latest?.received_at) ?? lastReport;
@@ -195,6 +225,8 @@ export function mapDevice(
     firmwareVersion: row.firmware_version ?? undefined,
     model: row.device_model ?? undefined,
     manufacturer: row.manufacturer ?? undefined,
+    ipAddress: cleanIp(link?.ip_address) ?? cleanIp(row.last_ip_address),
+    connection: mapConnection(link),
     tenantId,
     status: mapStatus(row, lastCommunication),
     trackerStatus: row.status ?? undefined,
@@ -267,12 +299,33 @@ export async function assignTrackerToCompany(
   }
 }
 
+let connectionsTableCache: { q: string; present: boolean; at: number } | null = null;
+
+/** Recorded links by IMEI; undefined when the ingestion backend has not created the table yet. */
+async function readConnections(db: D1Like, q: string): Promise<Map<string, TrackerConnectionRow> | undefined> {
+  if (!connectionsTableCache || connectionsTableCache.q !== q || Date.now() - connectionsTableCache.at >= SCHEMA_CACHE_MS) {
+    const found = await safeAll<{ TABLE_NAME: string }>(
+      db,
+      `SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'device_connections'`,
+      q.slice(1, -1),
+    );
+    connectionsTableCache = { q, present: found.length > 0, at: Date.now() };
+  }
+  if (!connectionsTableCache.present) return undefined;
+  const rows = await safeAll<TrackerConnectionRow>(
+    db,
+    `SELECT imei, ip_address, connected_at, last_heard_at, disconnected_at FROM ${q}.device_connections`,
+  );
+  // Nothing at all also means a failed read: unknown, rather than every tracker "not connected".
+  return rows.length > 0 ? new Map(rows.map((r) => [r.imei, r])) : undefined;
+}
+
 async function readTrackerDevices(db: D1Like, q: string, companyIds: Set<string>): Promise<DeviceRecord[]> {
 
   const rows = await safeAll<TrackerDeviceRow>(
     db,
     `SELECT id, device_uid, imei, serial_number, customer_id, device_model, manufacturer, firmware_version,
-            iccid, imsi, phone_number, status, last_seen_at, registered_at
+            iccid, imsi, phone_number, status, last_seen_at, last_ip_address, registered_at
      FROM ${q}.devices
      WHERE status IS NULL OR status <> 'DECOMMISSIONED'`,
   );
@@ -297,7 +350,17 @@ async function readTrackerDevices(db: D1Like, q: string, companyIds: Set<string>
   const latestById = new Map(latestRows.map((r) => [String(r.device_id), r]));
   const latestGpsById = new Map(latestGpsRows.map((r) => [String(r.device_id), r]));
 
-  return rows.map((row) => mapDevice(row, latestById.get(String(row.id)), latestGpsById.get(String(row.id)), companyIds));
+  const links = await readConnections(db, q);
+
+  return rows.map((row) =>
+    mapDevice(
+      row,
+      latestById.get(String(row.id)),
+      latestGpsById.get(String(row.id)),
+      companyIds,
+      links && ((row.imei && links.get(row.imei)) || null),
+    ),
+  );
 }
 
 /**
