@@ -146,6 +146,25 @@ const TABLE_SQL = [
     INDEX idx_fleet_sign_ins_session (session_id),
     INDEX idx_fleet_sign_ins_time (created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS fleet_device_models (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    tenant_id VARCHAR(128) NOT NULL,
+    payload LONGTEXT NOT NULL,
+    updated_at VARCHAR(40) NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  // Pictures, as base64. Only imageStore.ts reads and writes this, so they can move to file storage later.
+  `CREATE TABLE IF NOT EXISTS fleet_images (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    mime VARCHAR(32) NOT NULL,
+    data MEDIUMTEXT NOT NULL,
+    created_at VARCHAR(40) NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  // Server-wide switches and one-time markers.
+  `CREATE TABLE IF NOT EXISTS fleet_settings (
+    name VARCHAR(64) NOT NULL PRIMARY KEY,
+    value VARCHAR(255) NOT NULL,
+    updated_at VARCHAR(40) NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   // Alerts raised from tracker reports (shown on the Alerts page).
   `CREATE TABLE IF NOT EXISTS fleet_alerts (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,

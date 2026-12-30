@@ -14,6 +14,7 @@ import { hydrateStateIfNeeded } from './services/stateService';
 import { startTripSyncJob } from './services/tripStoreService';
 import { getDevicesFromDb } from './services/dbReadService';
 import { startDeviceProcessorJob } from './services/deviceProcessor';
+import { giveModelPermissions, startDeviceModelSync } from './services/deviceModelService';
 import { importOldEvents } from './services/auditService';
 import { startRetentionJob } from './services/retentionService';
 import { disablePublishedPasswords, upgradeOldPasswords } from './services/passwordUpgradeService';
@@ -40,6 +41,7 @@ async function bootstrap() {
     console.log('✅ Initial database state hydrated successfully');
     await ensureFirstSuperUser(mockContext.env.DB);
     await disablePublishedPasswords(mockContext.env.DB);
+    await giveModelPermissions(mockContext.env.DB);
     await importOldEvents(mockContext.env.DB);
     startRetentionJob(mockContext.env.DB);
   } catch (err) {
@@ -68,6 +70,9 @@ async function bootstrap() {
   } catch (err) {
     console.warn('⚠️ Trip sync not started:', err);
   }
+
+  // Hand the tracker server the current device models, also when it is updated or restarted later.
+  startDeviceModelSync(getDatabaseAdapter());
 
   // Geofence / notification / odometer processing. Failures only log; the API keeps serving.
   try {

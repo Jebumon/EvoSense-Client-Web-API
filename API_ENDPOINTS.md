@@ -261,6 +261,12 @@ No payment gateway: a purchase is an **order** that HQ (admins/managers of the p
 - **GET** `/api/insights?from=ISO&to=ISO&companyId=` - totals per device, per asset and for the company (and those below it); the Insights page turns it into Excel, CSV or PDF in the browser. Trip totals come from the synced trips table, so they only go back as far as it has data (`tripDataFrom`).
 - **GET** `/api/insights/communication?from=ISO&to=ISO&companyId=` - how well devices communicated (at most 92 days): reports and fix rate, latency, GSM signal (0-31), satellites in use, estimated first fix after a wake-up, silences over 30 minutes, roaming, jamming, reboots, minimum battery, with a good/fair/poor verdict, per device, per asset and per company. Silences need MySQL 8 (`windowQueries: false` otherwise). First fix and satellites in view use the protocol's own GNSS fields when the ingestion database has the optional columns (see `EvoSense-OracleBackend/scripts/add-gnss-columns.sql`), else first fix is estimated.
 
+### Device models
+- **GET** `/api/device-models` - models with their number of devices, known devices without a model, refused trackers (`models.view`)
+- **POST** `/api/device-models`, **PUT / DELETE** `/api/device-models/:id` - `{ name, manufacturer, notes, active, codes, imeiPrefixes }`. A tracker matches by the model it reports (`codes`) or the start of its IMEI (`imeiPrefixes`, 8 to 15 digits; GT06 trackers report no model).
+- **PUT** `/api/device-models/:id/image` - `{ image: <data URL> | null }`, JPEG, PNG or WebP up to 500 KB
+- **PUT** `/api/device-models/acceptance` - `{ enforce }`, parent company only. On: the tracker server turns away trackers that match no active model. Changes that would cut off known devices answer `409 would_cut_off` until sent with `?confirm=1`.
+
 ## First Account
 
 There are no demo accounts. A new server creates its first Super User from `SUPER_USER_EMAIL` and `SUPER_USER_PASSWORD` in `.env`.

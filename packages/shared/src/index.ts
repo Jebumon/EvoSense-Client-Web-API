@@ -10,6 +10,10 @@ export type UserPermission =
   | 'devices.create'
   | 'devices.update'
   | 'devices.delete'
+  | 'models.view'
+  | 'models.create'
+  | 'models.update'
+  | 'models.delete'
   | 'drivers.view'
   | 'drivers.create'
   | 'drivers.update'
@@ -153,6 +157,43 @@ export type FleetDevice = {
   createdAt: string;
 };
 
+/** A kind of tracker the server knows. Trackers match by the model they report or by the start of their IMEI. */
+export type DeviceModel = {
+  id: string;
+  /** Company that added it. The parent company's models are visible to everyone. */
+  tenantId: string;
+  name: string;
+  manufacturer: string;
+  notes: string;
+  active: boolean;
+  /** Model names as trackers report them when they connect, e.g. AT240. */
+  codes: string[];
+  /** Starts of IMEIs, usually the first 8 digits, which name the hardware model. */
+  imeiPrefixes: string[];
+  /** Path of the picture, or null. */
+  imageUrl: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type DeviceModelInput = Pick<DeviceModel, 'name' | 'manufacturer' | 'notes' | 'active' | 'codes' | 'imeiPrefixes'>;
+
+/** A tracker the server turned away because no active model matches it. */
+export type RefusedDevice = { imei: string; model: string | null; protocol: string; ipAddress: string | null; firstAt: string; lastAt: string; attempts: number };
+
+export type DeviceModelsPage = {
+  models: Array<DeviceModel & { deviceCount: number; canEdit: boolean }>;
+  /** On: the tracker server accepts only trackers that match an active model. */
+  enforce: boolean;
+  /** Whether the signed-in user may switch that (parent company only). */
+  canEnforce: boolean;
+  /** False until the tracker server supports device models and has the current list. */
+  trackerReady: boolean;
+  /** Known devices that no active model matches. */
+  unmatched: Array<{ id: string; name: string; imei: string; model: string | null }>;
+  refused: RefusedDevice[];
+};
+
 export type CreateDeviceInput = {
   name: string;
   imei: string;
@@ -268,7 +309,7 @@ export type FleetAlert = {
 
 export type AuditAction = 'create' | 'update' | 'delete';
 
-export type AuditEntity = 'company' | 'user' | 'device' | 'driver' | 'asset' | 'geofence' | 'settings' | 'maintenance' | 'plan' | 'command';
+export type AuditEntity = 'company' | 'user' | 'device' | 'model' | 'driver' | 'asset' | 'geofence' | 'settings' | 'maintenance' | 'plan' | 'command';
 
 export type FleetEvent = {
   id: string;
