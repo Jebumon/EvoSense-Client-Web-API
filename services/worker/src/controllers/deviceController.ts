@@ -13,7 +13,7 @@ import { recordAuditEvent } from '../services/auditService';
 import { persistStateIfEnabled } from '../services/persistenceService';
 import { validateIMEI } from '../utils/validators';
 import { assignTrackerToCompany, toTrackerCustomerId, getTrackerActivityRows, getTrackerReportLog, getTrackerReportTotals, getTrackerTripReports } from '../services/trackerDeviceService';
-import { buildActivityEvents, decodeReasons } from '../services/deviceEventService';
+import { buildActivityEvents, countActivity, decodeReasons, filterActivity, isActivityFilter } from '../services/deviceEventService';
 import { readStoredTrips, syncDeviceTrips } from '../services/tripStoreService';
 import type { DeviceTrip } from '../services/tripService';
 import type { D1Like } from '../types';
@@ -156,6 +156,9 @@ export const getDeviceTripsController = async (c: Context) => {
  * trips are built from), trip start/end, status changes (power, battery, GPS jamming, immobiliser,
  * roaming, boot lock) and the tracker's own alarms (vibration while parked, harsh driving, …).
  * Events during a trip carry its tripId. Routine reports are left out unless include=routine.
+ * With counts=1 (Events tab): { events: one page, total, counts } where the page is limit/offset
+ * (default 15) of the list after filter=all|motion|alert|warning|info|routine|trip (trip=<tripId>),
+ * and counts (first page only) cover the whole period, so they don't depend on how much is loaded.
  */
 export const getDeviceActivityController = async (c: Context) => {
   const scope = await resolveDeviceRange(c);
@@ -165,7 +168,22 @@ export const getDeviceActivityController = async (c: Context) => {
 
   const samples = (await getTrackerActivityRows(c.env.DB, device, from - 60 * 60 * 1000, to, 20000)).reverse(); // oldest first
   const trips = await tripsForRange(c.env.DB, device, from, to, now);
-  return jsonResponse(slicePage(buildActivityEvents(device.id, samples, trips, from, to, includeRoutine), readPage(c, 500)));
+  const events = buildActivityEvents(device.id, samples, trips, from, to, includeRoutine);
+
+  // Older app builds: the plain list (optionally a page of it).
+  if (c.req.query('counts') !== '1') return jsonResponse(slicePage(events, readPage(c, 500)));
+
+  // Events tab: one page of the filtered list, plus counts for the whole period (first page only).
+  const filterParam = c.req.query('filter') ?? 'all';
+  const filter = isActivityFilter(filterParam) ? filterParam : 'all';
+  const tripId = c.req.query('trip') || null;
+  const page = readPage(c, 200) ?? { limit: 15, offset: 0 };
+  const filtered = filterActivity(events, filter, tripId);
+  return jsonResponse({
+    events: filtered.slice(page.offset, page.offset + page.limit),
+    total: filtered.length,
+    ...(page.offset === 0 ? { counts: countActivity(events, tripId) } : {}),
+  });
 };
 
 /**

@@ -155,6 +155,13 @@ function changes(prev: ActivitySample, cur: ActivitySample): DeviceEventReason[]
 }
 
 /**
+ * Safety limit only. The apps count alerts and event types from the whole list, so a lower cap makes
+ * those counts wrong: with routine reports a busy tracker passes 1000 events before midday.
+ * Matches the 20000 report rows the activity endpoint reads.
+ */
+const MAX_ACTIVITY_EVENTS = 20_000;
+
+/**
  * Builds the device timeline, newest first. `samples` must be oldest first and may start
  * before `from` (those rows only set the starting state). Events inside a trip get its id;
  * each trip adds "Trip started" / "Trip ended" events.
@@ -235,5 +242,64 @@ export function buildActivityEvents(
     }
   }
 
-  return events.sort((a, b) => Date.parse(b.t) - Date.parse(a.t)).slice(0, 1000);
+  return events.sort((a, b) => Date.parse(b.t) - Date.parse(a.t)).slice(0, MAX_ACTIVITY_EVENTS);
+}
+
+// ---------------------------------------------------------------------------
+// Paged timeline (Events tab): one page plus counts for the whole period.
+
+export type ActivityFilter = 'all' | 'motion' | 'alert' | 'warning' | 'info' | 'routine' | 'trip';
+
+export function isActivityFilter(value: unknown): value is ActivityFilter {
+  return value === 'all' || value === 'motion' || value === 'alert' || value === 'warning' || value === 'info' || value === 'routine' || value === 'trip';
+}
+
+/** Movement, ignition and trip changes (the "Movement & ignition" filter). */
+export function isMotionEvent(e: DeviceActivityEvent): boolean {
+  return e.reasons.some((r) => r.kind === 'state' && !r.code.startsWith('STATE_POWER') && r.severity === 'info');
+}
+
+export function filterActivity(events: DeviceActivityEvent[], filter: ActivityFilter, tripId?: string | null): DeviceActivityEvent[] {
+  if (filter === 'all') return events;
+  if (filter === 'motion') return events.filter(isMotionEvent);
+  if (filter === 'trip') return tripId ? events.filter((e) => e.tripId === tripId) : [];
+  return events.filter((e) => e.severity === filter);
+}
+
+export type ActivityCounts = {
+  /** Every event in the period (before the filter). */
+  all: number;
+  motion: number;
+  bySeverity: Record<EventSeverity, number>;
+  /** Events of the selected trip, when a trip id was given. */
+  trip: number | null;
+  /** Each reason with how many events carry it; alerts first, then by count. */
+  byType: Array<{ code: string; label: string; severity: EventSeverity; count: number }>;
+};
+
+export function countActivity(events: DeviceActivityEvent[], tripId?: string | null): ActivityCounts {
+  const bySeverity: Record<EventSeverity, number> = { alert: 0, warning: 0, info: 0, routine: 0 };
+  const types = new Map<string, { code: string; label: string; severity: EventSeverity; count: number }>();
+  let motion = 0;
+  let trip = 0;
+  for (const e of events) {
+    bySeverity[e.severity] += 1;
+    if (isMotionEvent(e)) motion += 1;
+    if (tripId && e.tripId === tripId) trip += 1;
+    for (const r of e.reasons) {
+      // Trip end labels carry the distance; count all trip ends as one type.
+      const key = r.code;
+      const entry = types.get(key) ?? { code: r.code, label: r.code === 'TRIP_END' ? 'Trip ended' : r.code === 'TRIP_START' ? 'Trip started' : r.label, severity: r.severity, count: 0 };
+      entry.count += 1;
+      types.set(key, entry);
+    }
+  }
+  const rank: Record<EventSeverity, number> = { alert: 0, warning: 1, info: 2, routine: 3 };
+  return {
+    all: events.length,
+    motion,
+    bySeverity,
+    trip: tripId ? trip : null,
+    byType: [...types.values()].sort((a, b) => rank[a.severity] - rank[b.severity] || b.count - a.count),
+  };
 }
