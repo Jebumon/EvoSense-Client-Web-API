@@ -1,10 +1,11 @@
 import { Hono } from 'hono';
-import { changePasswordController, loginController, logoutController, meController } from '../controllers/authController';
+import { captchaController, changePasswordController, loginController, logoutController, meController } from '../controllers/authController';
 import { createCors } from '../middleware/cors';
 
 const authApp = new Hono();
 
 authApp.use('*', createCors());
+authApp.get('/captcha', captchaController);
 authApp.post('/login', loginController);
 authApp.get('/me', meController);
 authApp.post('/logout', logoutController);

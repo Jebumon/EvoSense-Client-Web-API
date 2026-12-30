@@ -267,6 +267,9 @@ No payment gateway: a purchase is an **order** that HQ (admins/managers of the p
 - **PUT** `/api/device-models/:id/image` - `{ image: <data URL> | null }`, JPEG, PNG or WebP up to 500 KB
 - **PUT** `/api/device-models/acceptance` - `{ enforce }`, parent company only. On: the tracker server turns away trackers that match no active model. Changes that would cut off known devices answer `409 would_cut_off` until sent with `?confirm=1`.
 
+### Sign-in check
+- **GET** `/api/auth/captcha` - `{ siteKey }` for Cloudflare Turnstile, or null when off. Browsers then send its token as `captcha` with the sign-in.
+
 ## First Account
 
 There are no demo accounts. A new server creates its first Super User from `SUPER_USER_EMAIL` and `SUPER_USER_PASSWORD` in `.env`.
