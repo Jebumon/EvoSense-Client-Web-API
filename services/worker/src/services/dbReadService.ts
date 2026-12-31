@@ -11,6 +11,7 @@ import { getTrackerDeviceEvents, getTrackerDevices, getTrackerSchema, mergeTrack
 import { applyDeviceUnitSystems } from './deviceSettingsService';
 import { listAppDevices } from './deviceStoreService';
 import { listFleetAlerts } from './notificationService';
+import { ownsDevicesTable } from './payloadRows';
 
 async function queryPayloadRows<T>(db: D1Like, table: string): Promise<T[]> {
   const rows = await db.prepare(`SELECT payload FROM ${table}`).bind().all<{ payload: string }>();
@@ -35,9 +36,7 @@ export async function getCompaniesFromDb(db: D1Like): Promise<Company[]> {
  */
 export async function getDevicesFromDb(db: D1Like): Promise<DeviceRecord[]> {
   const tracker = await getTrackerSchema(db);
-  // When the ingestion backend's normalized `devices` table lives in this same database,
-  // it has no `payload` column, so there are no app-created payload rows to read.
-  const legacy = tracker.isCurrentDatabase ? [] : await queryPayloadRows<DeviceRecord>(db, 'devices');
+  const legacy = (await ownsDevicesTable(db)) ? await queryPayloadRows<DeviceRecord>(db, 'devices') : [];
   const created = await listAppDevices(db);
   const appDevices = [...created, ...legacy.filter((d) => !created.some((c) => c.id === d.id))];
   if (!tracker.schema) return applyDeviceUnitSystems(db, appDevices);

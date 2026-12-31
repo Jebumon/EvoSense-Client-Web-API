@@ -8,7 +8,7 @@ import { getDeviceById, saveDevice } from '../repositories/deviceRepository';
 import { getCompanyById, saveCompany } from '../repositories/companyRepository';
 import { saveDeviceEventHistory, getDeviceEventHistory } from '../repositories/eventRepository';
 import { createAlert } from './alertService';
-import { savePayloadRow } from './payloadRows';
+import { ownsDevicesTable, savePayloadRow } from './payloadRows';
 
 const STOCK_COMPANY_ID = 'company-stock';
 const PARENT_COMPANY_ID = 'company-parent';
@@ -110,7 +110,7 @@ function buildJourneyEvent(device: DeviceRecord, body: DeviceTelemetryEvent): De
 async function saveTelemetry(c: Context, device: DeviceRecord, alert: FleetAlert | null) {
   const db = c.env?.DB as D1Like | undefined;
   if (!db) return;
-  await savePayloadRow(db, 'devices', device.id, device);
+  if (await ownsDevicesTable(db)) await savePayloadRow(db, 'devices', device.id, device);
   if (alert) await savePayloadRow(db, 'alerts', alert.id, alert);
   await db
     .prepare('REPLACE INTO device_events (device_id, payload, updated_at) VALUES (?, ?, ?)')

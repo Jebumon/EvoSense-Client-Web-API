@@ -14,7 +14,7 @@ import { users } from '../repositories/userRepository';
 import { devices, drivers, assets } from '../repositories/deviceRepository';
 import { alerts, fleetEvents, deviceEventHistory } from '../repositories/eventRepository';
 import { sessions } from '../repositories/authRepository';
-import { countRows, savePayloadRow } from './payloadRows';
+import { countRows, ownsDevicesTable, savePayloadRow } from './payloadRows';
 import { cleanupExpiredSessions, revokedTokens } from './sessionService';
 
 const PARENT_COMPANY_ID = 'company-parent';
@@ -92,7 +92,7 @@ async function hydrateRelationalState(db: D1Like) {
   // same time never finds the state half empty.
   const companyRows = await loadRelationalRows(db, 'SELECT payload FROM companies');
   const userRows = await loadRelationalRows(db, 'SELECT payload FROM users');
-  const deviceRows = await loadRelationalRows(db, 'SELECT payload FROM devices');
+  const deviceRows = (await ownsDevicesTable(db)) ? await loadRelationalRows(db, 'SELECT payload FROM devices') : [];
   const driverRows = await loadRelationalRows(db, 'SELECT payload FROM drivers');
   const assetRows = await loadRelationalRows(db, 'SELECT payload FROM assets');
   const alertRows = await loadRelationalRows(db, 'SELECT payload FROM alerts');
@@ -251,7 +251,7 @@ export async function persistRelationalState(db: D1Like, state: PersistedState) 
     await replacePayload('users', user.id, user, now);
   }
 
-  for (const device of state.devices) {
+  for (const device of (await ownsDevicesTable(db)) ? state.devices : []) {
     await replacePayload('devices', device.id, device, now);
   }
 
