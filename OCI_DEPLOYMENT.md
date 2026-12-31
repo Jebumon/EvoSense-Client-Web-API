@@ -75,6 +75,17 @@ The Web API backend will automatically detect `MYSQL_HOST`, connect to HeatWave,
 
 ---
 
+## 🔁 Deploys and rollback
+
+A push to `main` installs, tests and builds on GitHub, then sends the finished release to the VM. `deploy/activate.sh` switches to it and goes back to the previous release if the API does not answer.
+
+- `~/evosense-releases/current` is the release that runs; the last deploy's output is in `~/evosense-releases/deploy.log`.
+- **Keep `~/evosense-client-web-api`**: it holds `.env`, which every release uses, and the version from before releases existed.
+- Do not run `setup-oci.sh`, `npm ci` or a build on the live VM. `setup-oci.sh` is for a new VM only; it points the service back at the old folder.
+- To go back by hand: `bash ~/evosense-releases/current/deploy/activate.sh --rollback`. First check that the older version can read the current data: versions before the scrypt passwords (`0d65844`) cannot sign in users whose password was already strengthened (10 minutes after start, or at sign-in).
+
+---
+
 ## 🐳 Docker / Docker Compose Deployment Alternative
 
 If you prefer containerized deployment:

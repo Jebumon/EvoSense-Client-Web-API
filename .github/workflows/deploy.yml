@@ -1,42 +1,132 @@
 name: Deploy to Oracle VM
 
+# Everything heavy (install, tests, build) happens here on GitHub. The VM only unpacks a finished release and
+# switches to it; deploy/activate.sh goes back to the previous release if the new one does not answer.
+
 on:
   push:
     branches:
       - main
 
+# One deploy at a time, and never stop one half way.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci-only
+          MYSQL_DATABASE: evosense_ci
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pci-only"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Add VM host key to known_hosts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install, build and test
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npm test --workspace=@evosensefleet/worker
+          bash deploy/test-activate.sh
+
+      - name: Package the release
+        run: |
+          npm prune --omit=dev --no-audit --no-fund
+          echo "$GITHUB_SHA" > RELEASE
+          tar -czf release.tar.gz RELEASE package.json package-lock.json node_modules \
+            packages/shared/package.json packages/shared/dist \
+            services/worker/package.json services/worker/dist \
+            evosense-client-web-api.service deploy/activate.sh
+          sha256sum release.tar.gz | cut -d' ' -f1 > release.sha256
+
+      - name: Start the packaged release against a test database
+        env:
+          MYSQL_HOST: 127.0.0.1
+          MYSQL_USER: root
+          MYSQL_PASSWORD: ci-only
+          MYSQL_DATABASE: evosense_ci
+          PORT: 3100
+        run: |
+          mkdir "$RUNNER_TEMP/release"
+          tar -xzf release.tar.gz -C "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          node services/worker/dist/server.js > "$RUNNER_TEMP/server.log" 2>&1 &
+          pid=$!
+          code=000
+          for _ in $(seq 30); do
+            code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:3100/api/overview || true)
+            [ "$code" = 401 ] && break
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/server.log"
+          kill "$pid"
+          echo "answered $code (401 expected: running, database read, not signed in)"
+          [ "$code" = 401 ]
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: |
+            release.tar.gz
+            release.sha256
+          retention-days: 14
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+
+      - name: Send the release to the VM and switch to it
+        env:
+          VM_HOST: ${{ secrets.VM2_HOST }}
+          VM_USER: ${{ secrets.VM2_USER }}
+          VM_PORT: ${{ secrets.VM2_PORT || '22' }}
+          VM_KEY: ${{ secrets.VM2_SSH_KEY }}
         run: |
           mkdir -p ~/.ssh
-          ssh-keyscan -p ${{ secrets.VM2_PORT || '22' }} -H ${{ secrets.VM2_HOST }} >> ~/.ssh/known_hosts
+          (umask 077; printf '%s\n' "$VM_KEY" > ~/.ssh/deploy_key)
+          ssh-keyscan -p "$VM_PORT" -H "$VM_HOST" >> ~/.ssh/known_hosts
+          opts=(-i ~/.ssh/deploy_key -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=8)
 
-      - name: Deploy to Oracle VM over SSH
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.VM2_HOST }}
-          username: ${{ secrets.VM2_USER }}
-          port: ${{ secrets.VM2_PORT || '22' }}
-          key: ${{ secrets.VM2_SSH_KEY }}
-          script: |
-            set -e
-            cd "$HOME/evosense-client-web-api"
-            git fetch https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git main
-            git reset --hard FETCH_HEAD
-            npm ci
-            npm run build
-            npm prune --omit=dev
-            sudo cp evosense-client-web-api.service /etc/systemd/system/evosense-client-web-api.service
-            sudo sed -i "s|/opt/evosense-client-web-api|$HOME/evosense-client-web-api|g" /etc/systemd/system/evosense-client-web-api.service
-            sudo sed -i "s|User=ubuntu|User=$(whoami)|g" /etc/systemd/system/evosense-client-web-api.service
-            sudo sed -i "s|/usr/bin/node|$(which node)|g" /etc/systemd/system/evosense-client-web-api.service
-            sudo systemctl daemon-reload
-            sudo systemctl restart evosense-client-web-api.service
-            sudo systemctl status evosense-client-web-api.service --no-pager
+          mkdir unpacked && tar -xzf release.tar.gz -C unpacked deploy/activate.sh
+          ssh "${opts[@]}" -p "$VM_PORT" "$VM_USER@$VM_HOST" 'mkdir -p ~/evosense-releases/incoming'
+          scp "${opts[@]}" -P "$VM_PORT" release.tar.gz unpacked/deploy/activate.sh "$VM_USER@$VM_HOST:evosense-releases/incoming/"
+
+          # systemd-run keeps the switch (and any rollback) going even if this connection drops.
+          ssh "${opts[@]}" -p "$VM_PORT" "$VM_USER@$VM_HOST" "bash -s -- $GITHUB_SHA $(cat release.sha256)" <<'REMOTE'
+          log="$HOME/evosense-releases/deploy.log"
+          status=0
+          sudo systemd-run --unit=evosense-deploy --collect --wait --quiet \
+            --uid="$(id -un)" --setenv=HOME="$HOME" --setenv=PATH="$PATH" --setenv=DEPLOY_LOG="$log" \
+            /bin/bash "$HOME/evosense-releases/incoming/activate.sh" "$1" "$2" </dev/null || status=$?
+          cat "$log"
+          exit "$status"
+          REMOTE
+
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

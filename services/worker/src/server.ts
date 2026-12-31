@@ -22,6 +22,7 @@ import { ensureFirstSuperUser } from './services/superUserService';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
+const PASSWORD_UPGRADE_DELAY_MS = 10 * 60_000;
 
 async function bootstrap() {
   console.log('---------------------------------------------------------');
@@ -61,7 +62,10 @@ async function bootstrap() {
     }
   );
 
-  upgradeOldPasswords(getDatabaseAdapter()).catch((err) => console.warn('⚠️ Old passwords not strengthened:', err));
+  // Earlier versions cannot read the stronger form, so wait until a failed deploy would have been rolled back.
+  setTimeout(() => {
+    upgradeOldPasswords(getDatabaseAdapter()).catch((err) => console.warn('⚠️ Old passwords not strengthened:', err));
+  }, PASSWORD_UPGRADE_DELAY_MS).unref();
 
   // Keep the trips table current (creates it on first run). Failures only log; the API keeps serving.
   try {
