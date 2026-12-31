@@ -120,3 +120,17 @@ test('delete asset: a DELETE the database silently ignored is reported, not hidd
   assert.equal(res.status, 500);
   assert.equal(assets.length, 1);
 });
+
+test('update asset: a vehicle takes a registration number and VIN, tidied up; other assets do not', async () => {
+  const { db, assets } = fakeDb({ assets: [asset({ type: 'Car' })] });
+  const token = login(user());
+  assert.equal((await call('PUT', token, { registrationNumber: ' ab12  cde ', vin: 'wdb-9634031l123456' }, db)).status, 200);
+  assert.equal(assets[0].registrationNumber, 'AB12 CDE');
+  assert.equal(assets[0].vin, 'WDB9634031L123456');
+  assert.equal((await call('PUT', token, { vin: 'WDB9634031L12345O' }, db)).status, 400); // the letter O
+  assert.equal((await call('PUT', token, { registrationNumber: '<b>' }, db)).status, 400);
+  assert.equal((await call('PUT', token, { vin: '', name: 'Car' }, db)).status, 200);
+  assert.equal(assets[0].vin, undefined);
+  assert.equal(assets[0].registrationNumber, 'AB12 CDE');
+  assert.equal((await call('PUT', token, { type: 'Generator', registrationNumber: 'X1' }, db)).status, 400);
+});

@@ -33,6 +33,7 @@ import { setDeviceUnitSystem } from '../services/deviceSettingsService';
 import { setOdometer } from '../services/odometerService';
 import { getAssetNotificationToggles, normalizeToggles, saveAssetNotificationToggles } from '../services/notificationService';
 import { distanceToMeters, isUnitSystem, isVehicleType, type UnitSystem } from '../utils/units';
+import { normalizeRegistration, normalizeVin } from '../utils/validators';
 
 type ScopedRequest = { user: AuthUser; companyId?: string } | { error: Response };
 
@@ -149,6 +150,22 @@ export const setAssetDeviceController = async (c: Context) => {
   return jsonResponse((await decorateAssets(db, enrichAssetsWithDevices([updated], device ? [device] : []), device ? [device] : []))[0]);
 };
 
+/** Puts a number plate and VIN from a request on the asset. Returns what is wrong, or null. */
+function applyVehicleIdentity(asset: Asset, body: Record<string, unknown>): string | null {
+  for (const [key, normalize, problem] of [
+    ['registrationNumber', normalizeRegistration, 'The registration number may have up to 20 letters, digits, spaces and dashes'],
+    ['vin', normalizeVin, 'The VIN must have 17 letters and digits, without I, O and Q (5 to 16 for older vehicles)'],
+  ] as const) {
+    if (!(key in body)) continue;
+    const value = normalize(body[key]);
+    if (value === null) return problem;
+    if (value && !isVehicleType(asset.type)) return 'Only vehicles have a registration number and a VIN';
+    if (value) asset[key] = value;
+    else delete asset[key];
+  }
+  return null;
+}
+
 export const createAssetController = async (c: Context) => {
   const user = getUser(c);
   if (!user) return jsonResponse({ error: 'Unauthorized' }, 401);
@@ -165,6 +182,8 @@ export const createAssetController = async (c: Context) => {
       location?: string;
       value?: number;
       tenantId?: string;
+      registrationNumber?: string;
+      vin?: string;
     }>();
 
     if (!body.name?.trim()) return jsonResponse({ error: 'Name is required' }, 400);
@@ -189,6 +208,8 @@ export const createAssetController = async (c: Context) => {
       createdAt: new Date().toISOString(),
       tenantId: targetTenantId,
     };
+    const problem = applyVehicleIdentity(asset, body);
+    if (problem) return jsonResponse({ error: problem }, 400);
 
     const db = c.env?.DB as D1Like | undefined;
     if (db && !(await savePayloadRow(db, 'assets', asset.id, asset))) return jsonResponse({ error: 'The database did not save this asset. Try again.' }, 503);
@@ -262,7 +283,7 @@ function pageNewestFirst<T extends { createdAt: string }>(c: Context, list: T[])
 const ASSET_STATUSES = ['active', 'inactive', 'maintenance'] as const;
 
 /**
- * PUT /api/assets/:id { name?, type?, status?, location?, value?, driverId? } — edits the asset's settings and
+ * PUT /api/assets/:id { name?, type?, status?, location?, value?, registrationNumber?, vin?, driverId? } — edits the asset's settings and
  * driver (driverId null removes the driver). Needs assets.update. The device link has its own endpoint.
  */
 export const updateAssetController = async (c: Context) => {
@@ -292,6 +313,8 @@ export const updateAssetController = async (c: Context) => {
     if (!type) return jsonResponse({ error: 'Type is required' }, 400);
     updated.type = type;
   }
+  const identityProblem = applyVehicleIdentity(updated, body);
+  if (identityProblem) return jsonResponse({ error: identityProblem }, 400);
   if ('status' in body) {
     if (!ASSET_STATUSES.includes(body.status as (typeof ASSET_STATUSES)[number])) return jsonResponse({ error: 'Status must be active, inactive or maintenance' }, 400);
     updated.status = body.status as Asset['status'];

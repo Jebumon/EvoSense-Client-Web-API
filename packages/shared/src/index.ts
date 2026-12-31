@@ -31,7 +31,12 @@ export type UserPermission =
   /** See online users, sign-in history, server health and connection problems. */
   | 'system.view'
   /** Sign users out and set other users' passwords. */
-  | 'system.manage';
+  | 'system.manage'
+  /** B2C service desk: consumers, their plans and support tickets. */
+  | 'servicedesk.view'
+  | 'servicedesk.create'
+  | 'servicedesk.update'
+  | 'servicedesk.delete';
 
 export type Company = {
   id: string;
@@ -154,6 +159,10 @@ export type FleetDevice = {
   assetId?: string;
   /** Read-only: name of the asset this device is linked to. */
   assetName?: string;
+  /** Vehicle VIN as the tracker last read it over OBD or FMS; absent when it never did. */
+  vin?: string;
+  /** When that VIN was last reported (ISO time). */
+  vinReportedAt?: string;
   createdAt: string;
 };
 
@@ -243,11 +252,17 @@ export type Asset = {
   /** Speed limit in metres per second; going over it can notify (see overspeed). */
   speedLimitMps?: number;
   alertRules?: AssetAlertRules;
+  /** Vehicles only: the number plate. */
+  registrationNumber?: string;
+  /** Vehicles only: the VIN typed in by a user. A VIN the tracker reads (device.vin) goes before it. */
+  vin?: string;
 };
 
 export type CreateAssetInput = {
   name: string;
   type: string;
+  registrationNumber?: string;
+  vin?: string;
   value?: number;
   tenantId?: string;
 };
@@ -309,7 +324,7 @@ export type FleetAlert = {
 
 export type AuditAction = 'create' | 'update' | 'delete';
 
-export type AuditEntity = 'company' | 'user' | 'device' | 'model' | 'driver' | 'asset' | 'geofence' | 'settings' | 'maintenance' | 'plan' | 'command';
+export type AuditEntity = 'company' | 'user' | 'device' | 'model' | 'driver' | 'asset' | 'geofence' | 'settings' | 'maintenance' | 'plan' | 'command' | 'consumer' | 'consumer_plan' | 'ticket';
 
 export type FleetEvent = {
   id: string;
@@ -817,4 +832,85 @@ export type SystemConnections = {
     drops: Record<LinkDropReason, number>;
     lastDropAt: string | null;
   }>;
+};
+
+/** A private (B2C) customer looked after by the service desk. Not a login: they are contacts, not app users. */
+export type Consumer = {
+  id: string;
+  tenantId: string;
+  name: string;
+  email: string;
+  phone: string;
+  address: string;
+  status: 'active' | 'suspended' | 'closed';
+  notes: string;
+  /** Trackers this consumer has. A device belongs to one consumer at a time. */
+  deviceIds: string[];
+  subscription: ConsumerSubscription | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ConsumerInput = Pick<Consumer, 'name' | 'email' | 'phone' | 'address' | 'status' | 'notes' | 'deviceIds'> & { tenantId?: string };
+
+/** The plan as it was sold, so later changes to the plan don't alter it. Dates are YYYY-MM-DD. */
+export type ConsumerSubscription = {
+  planId: string;
+  planName: string;
+  price: number;
+  currency: string;
+  months: number;
+  /** 0: no limit. */
+  maxDevices: number;
+  startedAt: string;
+  expiresAt: string;
+  paymentRef?: string;
+};
+
+/** A plan sold to consumers (separate from the platform validity of a device). */
+export type ConsumerPlan = {
+  id: string;
+  tenantId: string;
+  name: string;
+  description: string;
+  months: number;
+  price: number;
+  currency: string;
+  /** 0: no limit. */
+  maxDevices: number;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ConsumerPlanInput = Pick<ConsumerPlan, 'name' | 'description' | 'months' | 'price' | 'currency' | 'maxDevices' | 'active'> & { tenantId?: string };
+
+export type TicketStatus = 'open' | 'in_progress' | 'waiting' | 'resolved';
+export type TicketPriority = 'low' | 'normal' | 'high' | 'urgent';
+export type TicketCategory = 'device' | 'billing' | 'app' | 'installation' | 'other';
+
+export type ServiceTicket = {
+  id: string;
+  tenantId: string;
+  consumerId: string;
+  subject: string;
+  description: string;
+  category: TicketCategory;
+  priority: TicketPriority;
+  status: TicketStatus;
+  assignee: { id: string; name: string } | null;
+  /** Internal notes, oldest first. Nothing is sent to the consumer. */
+  notes: Array<{ at: string; by: string; text: string }>;
+  createdBy: { id: string; name: string };
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ServiceDeskPage = {
+  consumers: Array<Consumer & { planStatus: PlanStatus; daysLeft?: number }>;
+  /** Also holds the parent company's plans, which every company may sell; canEdit is false for those. */
+  plans: Array<ConsumerPlan & { canEdit: boolean }>;
+  tickets: Array<ServiceTicket & { consumerName: string }>;
+  /** Whether some were left out because there are too many for one answer; a search (`q`) finds those. */
+  more: { consumers: boolean; tickets: boolean };
 };

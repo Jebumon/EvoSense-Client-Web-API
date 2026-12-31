@@ -16,6 +16,7 @@ import telemetryRoutes from './routes/telemetry';
 import companyRoutes from './routes/companies';
 import dataRoutes from './routes/data';
 import systemRoutes from './routes/system';
+import serviceDeskRoutes from './routes/serviceDesk';
 import { createCors } from './middleware/cors';
 import { logger } from './middleware/logger';
 import { dbMiddleware } from './middleware/dbMiddleware';
@@ -47,6 +48,7 @@ app.route('/api/devices', deviceRoutes);
 app.route('/api/device-models', deviceModelRoutes);
 app.route('/api/telemetry', telemetryRoutes);
 app.route('/api/system', systemRoutes);
+app.route('/api/service-desk', serviceDeskRoutes);
 app.route('/api', dataRoutes);
 
 export default app;

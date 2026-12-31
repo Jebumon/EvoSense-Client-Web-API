@@ -11,6 +11,9 @@ export const VIEW_PERMISSIONS: UserPermission[] = [
   'users.view',
 ];
 
+/** Consumers' personal data: like the system permissions, only Super Users have these until they are given. */
+const SERVICE_DESK_PERMISSIONS: UserPermission[] = ['servicedesk.view', 'servicedesk.create', 'servicedesk.update', 'servicedesk.delete'];
+
 /** Every permission there is. A Super User always has all of them. */
 export const ALL_PERMISSIONS: UserPermission[] = [
   ...VIEW_PERMISSIONS,
@@ -34,6 +37,7 @@ export const ALL_PERMISSIONS: UserPermission[] = [
   'users.delete',
   'system.view',
   'system.manage',
+  ...SERVICE_DESK_PERMISSIONS,
 ];
 
 export function defaultPermissionsForRole(role: UserRole): UserPermission[] {

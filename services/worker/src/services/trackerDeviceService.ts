@@ -320,6 +320,23 @@ async function readConnections(db: D1Like, q: string): Promise<Map<string, Track
   return rows.length > 0 ? new Map(rows.map((r) => [r.imei, r])) : undefined;
 }
 
+let vinsTableCache: { q: string; present: boolean; at: number } | null = null;
+
+/** VINs read by trackers over OBD or FMS, by IMEI. Empty until the ingestion backend has created the table. */
+async function readVins(db: D1Like, q: string): Promise<Map<string, { vin: string; reportedAt?: string }>> {
+  if (!vinsTableCache || vinsTableCache.q !== q || Date.now() - vinsTableCache.at >= SCHEMA_CACHE_MS) {
+    const found = await safeAll<{ TABLE_NAME: string }>(
+      db,
+      `SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'device_vins'`,
+      q.slice(1, -1),
+    );
+    vinsTableCache = { q, present: found.length > 0, at: Date.now() };
+  }
+  if (!vinsTableCache.present) return new Map();
+  const rows = await safeAll<{ imei: string; vin: string; reported_at: string | Date | null }>(db, `SELECT imei, vin, reported_at FROM ${q}.device_vins`);
+  return new Map(rows.map((r) => [r.imei, { vin: r.vin, reportedAt: toIso(r.reported_at) }]));
+}
+
 async function readTrackerDevices(db: D1Like, q: string, companyIds: Set<string>): Promise<DeviceRecord[]> {
 
   const rows = await safeAll<TrackerDeviceRow>(
@@ -352,15 +369,19 @@ async function readTrackerDevices(db: D1Like, q: string, companyIds: Set<string>
 
   const links = await readConnections(db, q);
 
-  return rows.map((row) =>
-    mapDevice(
+  const vins = await readVins(db, q);
+
+  return rows.map((row) => {
+    const vin = row.imei ? vins.get(row.imei) : undefined;
+    const device = mapDevice(
       row,
       latestById.get(String(row.id)),
       latestGpsById.get(String(row.id)),
       companyIds,
       links && ((row.imei && links.get(row.imei)) || null),
-    ),
-  );
+    );
+    return vin ? { ...device, vin: vin.vin, vinReportedAt: vin.reportedAt } : device;
+  });
 }
 
 /**

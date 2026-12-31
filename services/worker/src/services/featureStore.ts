@@ -152,6 +152,18 @@ const TABLE_SQL = [
     payload LONGTEXT NOT NULL,
     updated_at VARCHAR(40) NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  // B2C service desk: consumers, the plans sold to them and their tickets, told apart by `kind`.
+  `CREATE TABLE IF NOT EXISTS fleet_service_desk (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    kind VARCHAR(12) NOT NULL,
+    tenant_id VARCHAR(128) NOT NULL,
+    consumer_id VARCHAR(64) NULL,
+    resolved TINYINT NOT NULL DEFAULT 0,
+    payload LONGTEXT NOT NULL,
+    updated_at VARCHAR(40) NOT NULL,
+    INDEX idx_fleet_service_desk_list (kind, tenant_id, resolved, updated_at),
+    INDEX idx_fleet_service_desk_consumer (consumer_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   // Pictures, as base64. Only imageStore.ts reads and writes this, so they can move to file storage later.
   `CREATE TABLE IF NOT EXISTS fleet_images (
     id VARCHAR(64) NOT NULL PRIMARY KEY,

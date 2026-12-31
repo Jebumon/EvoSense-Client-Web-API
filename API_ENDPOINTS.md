@@ -267,6 +267,19 @@ No payment gateway: a purchase is an **order** that HQ (admins/managers of the p
 - **PUT** `/api/device-models/:id/image` - `{ image: <data URL> | null }`, JPEG, PNG or WebP up to 500 KB
 - **PUT** `/api/device-models/acceptance` - `{ enforce }`, parent company only. On: the tracker server turns away trackers that match no active model. Changes that would cut off known devices answer `409 would_cut_off` until sent with `?confirm=1`.
 
+### Vehicle identity
+- **POST** `/api/assets` and **PUT** `/api/assets/:id` accept `registrationNumber` and `vin` for vehicle types (car, truck, bus ...); an empty value clears them. Other types answer `400`.
+- A linked device carries `vin` and `vinReportedAt` when its tracker read the VIN over OBD or FMS (Astra login line, stored by the tracker server in `device_vins`). Show that one before the asset's own `vin`.
+
+### B2C service desk
+Needs `servicedesk.view / create / update / delete`. Only Super Users have these until they are given in the permission matrix. Everything is limited to the user's company and those below it.
+- **GET** `/api/service-desk?companyId=&q=` - `{ consumers, plans, tickets, more }`; also lists the parent company's active plans, which every company may sell. Holds at most the 500 last changed consumers and 300 tickets (unresolved first); `more.consumers` / `more.tickets` say that some were left out, and `q` (at least part of a name, contact, plan or subject) searches all of them
+- **POST** `/api/service-desk/consumers`, **PUT / DELETE** `.../consumers/:id` - `{ name, email, phone, address, status, notes, deviceIds, tenantId? }`. Adding devices also needs `devices.view`. Deleting a consumer deletes their tickets.
+- **POST** `/api/service-desk/consumers/:id/subscription` - `{ planId, paymentRef? }`. The same plan adds to the time left; another plan starts today. No payment is taken. **DELETE** ends the plan.
+- **POST** `/api/service-desk/plans`, **PUT / DELETE** `.../plans/:id` - `{ name, description, months, price, currency, maxDevices, active, tenantId? }` (`maxDevices` 0: no limit). Separate from the platform validity of a device (`/api/plans`).
+- **POST** `/api/service-desk/tickets`, **PUT / DELETE** `.../tickets/:id` - `{ consumerId, subject, description, category, priority, status, assignToMe? }`
+- **POST** `/api/service-desk/tickets/:id/notes` - `{ text }`, internal
+
 ### Sign-in check
 - **GET** `/api/auth/captcha` - `{ siteKey }` for Cloudflare Turnstile, or null when off. Browsers then send its token as `captcha` with the sign-in.
 
